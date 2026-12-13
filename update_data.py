@@ -281,11 +281,17 @@ def section_institutional(rows_by_code, date_compact):
             return 0
         for r in d.get("data", []):
             code = str(r[0]).strip()
-            foreign = col(r, ["外陸資買賣超股數(不含外資自營商)",
-                              "外資買賣超股數"])
+            foreign = col(r, ["外陸資買賣超股數(不含外資自營商)"])
+            if foreign == 0:
+                foreign = col(r, ["外資買賣超股數"])
+            # Include foreign dealers so 外資+投信+自營 matches the
+            # official 三大法人合計 (T86 total includes 外資自營商).
+            foreign += col(r, ["外資自營商買賣超股數"])
             trust = col(r, ["投信買賣超股數"])
             dealer = col(r, ["自營商買賣超股數"])
             total = col(r, ["三大法人買賣超股數"])
+            if total == 0:
+                total = foreign + trust + dealer
             inst[code] = (foreign, trust, dealer, total)
     INST_MAP.update(inst)
     # TPEx institutional (latest day)
@@ -306,9 +312,11 @@ def section_institutional(rows_by_code, date_compact):
                         "ForeignInvestors-Difference")
             trust = g("SecuritiesInvestmentTrustCompanies-Difference")
             dealer = g("Dealers-Difference")
-            total = g("TotalDifference")
-            if total == 0:
-                total = foreign + trust + dealer
+            # TPEx TotalDifference sometimes disagrees with its own
+            # foreign/trust/dealer split; prefer the split sum so the
+            # displayed 合計 always equals 外+投+自.
+            split_total = foreign + trust + dealer
+            total = split_total if split_total != 0 else g("TotalDifference")
             inst[code] = (foreign, trust, dealer, total)
     except Exception as e:
         print("TPEx institutional failed:", e, file=sys.stderr)
@@ -733,13 +741,10 @@ def refresh_gooaye():
             candidates = ["BRK-B"]
         else:
             candidates = [sym.replace(".", "-")]
-        # US cards carry ~6 months of daily bars for the K-line detail
-        # view; TW cards use the detail data in data.json instead.
-        range_ = "6mo" if card.get("market") == "US" else "5d"
         chart = None
         for cand in candidates:
             try:
-                c = yahoo_chart(cand, range_, "1d")
+                c = yahoo_chart(cand, "5d", "1d")
                 if c and len(c.get("bars") or []) >= 2:
                     chart = c
                     break
@@ -747,8 +752,6 @@ def refresh_gooaye():
                 continue
         if chart:
             bars = chart["bars"]
-            if card.get("market") == "US":
-                card["bars"] = bars[-126:]
             last, prev = bars[-1], bars[-2]
             card["price"] = last[4]
             card["change"] = round(last[4] - prev[4], 2)
@@ -794,8 +797,12 @@ def _twse_inst_day(date_compact):
                     return v / 1000
         return 0
     for r in d.get("data", []):
+        foreign = col(r, ["外陸資買賣超股數(不含外資自營商)"])
+        if foreign == 0:
+            foreign = col(r, ["外資買賣超股數"])
+        foreign += col(r, ["外資自營商買賣超股數"])
         out[str(r[0]).strip()] = (
-            col(r, ["外陸資買賣超股數(不含外資自營商)", "外資買賣超股數"]),
+            foreign,
             col(r, ["投信買賣超股數"]),
             col(r, ["自營商買賣超股數"]))
     return out
@@ -1205,14 +1212,6 @@ def main():
         if w["kind"] == "stock":
             codes[w["code"]] = (w["name"],
                                 "上櫃" if w["symbol"].endswith(".TWO") else "上市")
-    # Gooaye Taiwan cards also open the detail page.
-    try:
-        with open(GOOAYE_PATH, encoding="utf-8") as _gf:
-            for c in json.load(_gf).get("cards", []):
-                if c.get("market") == "TW":
-                    codes.setdefault(c["symbol"], (c["name"], ""))
-    except Exception as e:
-        print("gooaye detail codes skipped:", e, file=sys.stderr)
     details = {}
     prefetch_charts([c + (".TWO" if m == "上櫃" else ".TW")
                      for c, (n, m) in codes.items()], range_="6mo")
@@ -1222,16 +1221,7 @@ def main():
         old_d = data["details"].get(code, {})
         sym = code + (".TWO" if market == "上櫃" else ".TW")
         try:
-            try:
-                chart = yahoo_chart(sym, "6mo", "1d")
-            except Exception:
-                if market:
-                    raise
-                sym = code + ".TWO"
-                market = "上櫃"
-                chart = yahoo_chart(sym, "6mo", "1d")
-            if not market:
-                market = "上市"
+            chart = yahoo_chart(sym, "6mo", "1d")
             bars = chart["bars"]
             last, prev = bars[-1], bars[-2]
             _out = {

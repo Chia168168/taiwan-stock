@@ -52,15 +52,6 @@ canvas{width:100%;height:auto;display:block}
 .news li{margin:10px 0;line-height:1.5}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}.chip{background:#2a2438;border:1px solid #4a3f6b;color:#d6c6ff;border-radius:999px;padding:3px 10px;font-size:13px;line-height:1.4}.score{display:inline-block;background:#3b2d5c;color:#e6dcff;border-radius:8px;padding:4px 10px;font-weight:700}
 .limit-up{background:#e03131;color:#fff;font-weight:700;border-radius:4px;padding:2px 8px;display:inline-block}.limit-dn{background:#0ca678;color:#fff;font-weight:700;border-radius:4px;padding:2px 8px;display:inline-block}
-.seg{display:flex;gap:0;margin:14px 16px 0;max-width:520px;border:1px solid var(--line);border-radius:999px;overflow:hidden}
-.seg button{flex:1;background:var(--panel2);color:var(--txt);border:0;padding:13px 10px;font-size:17px;cursor:pointer}
-.seg button.on{background:var(--pur);color:#171321;font-weight:800}
-.fbtn{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:999px;padding:8px 16px;font-size:15px;cursor:pointer}
-.fbtn.on{background:var(--pur);color:#171321;border-color:var(--pur);font-weight:700}
-.tag.st-bull{border-color:var(--blue);color:#a8d0ff;background:#1b2a44}
-.tag.st-bear{border-color:#ff9800;color:#ffcc80;background:#3a2a12}
-.tag.st-neu{border-color:#8a8f9c;color:#cfd3dc;background:#262833}
-.tag.st-men{border-color:#5b5f6e;color:var(--mut)}
 footer{color:var(--mut);font-size:13px;padding:20px;line-height:1.7}
 @media(max-width:760px){.pair{grid-template-columns:1fr}.grid{grid-template-columns:1fr}h1{font-size:25px}.price{font-size:30px}}
 </style>
@@ -72,12 +63,10 @@ footer{color:var(--mut);font-size:13px;padding:20px;line-height:1.7}
   <div class="sub" id="genAt">載入中…</div>
   <div class="sub">平日盤後分批自動更新：14:10 成交量/成交額、漲停/跌停、指數貢獻、AI自動追蹤強勢股、破底反彈、高檔回檔　・　15:30 三大法人買賣超　・　21:30 融資增減</div>
 </header>
-<div class="seg"><button id="segTw" onclick="setPage('tw')">台股分析</button><button id="segGoo" onclick="setPage('gooaye')">股癌追蹤</button></div>
 <nav id="tabs"></nav>
 <main>
   <section id="view"></section>
   <section id="detail"></section>
-  <section id="gooaye" style="display:none"></section>
 </main>
 <footer>
   資料來源：證交所／櫃買中心盤後公開資料、Yahoo Finance。排行上市＋上櫃個股合併，不含 ETF、權證、興櫃。
@@ -88,10 +77,10 @@ const TABS=[["ai","AI自動追蹤強勢股"],["rebound","破底反彈候選"],["
 ["limit","漲停/跌停"],["contribution","指數貢獻"],["inst","法人買賣超"],["margin","融資增減"]];
 let DATA=null, tab="ai", detailCode=null, rangeMonths=3;
 let curBars=null, curDetail=null;
-const IND_DEFAULT={ma5:1,ma20:1,ma60:1,bollinger:1,resZone:1,supZone:1,evRevenue:1,evQuarter:1,evExdiv:1,evConf:1,evDisposition:1};
+const IND_DEFAULT={ma5:1,ma20:1,ma60:1,ema5:1,ema20:1,ema60:1,mainCost:1,foreignCost:1,trustCost:1,marginCost:1,bollinger:1,evRevenue:1,evQuarter:1,evExdiv:1,evConf:1,evDisposition:1};
 let indShow={...IND_DEFAULT};
-try{Object.assign(indShow,JSON.parse(localStorage.getItem("indSettingsV3")||"{}"));}catch(e){}
-function setInd(k,on){indShow[k]=on?1:0;try{localStorage.setItem("indSettingsV3",JSON.stringify(indShow));}catch(e){}if(curBars)drawChart(curBars);}
+try{Object.assign(indShow,JSON.parse(localStorage.getItem("indSettingsV1")||"{}"));}catch(e){}
+function setInd(k,on){indShow[k]=on?1:0;try{localStorage.setItem("indSettingsV1",JSON.stringify(indShow));}catch(e){}if(curBars)drawChart(curBars);}
 const EV_META={revenue:["evRevenue","月營收公告","#f59e0b","營"],quarter:["evQuarter","季財報公告","#fb923c","財"],exdiv:["evExdiv","除權息","#f87171","息"],conf:["evConf","法說會","#4ade80","法"],disposition:["evDisposition","處置區間","#facc15","處"]};
 const $=s=>document.querySelector(s);
 const fmt=(v,d=2)=>v==null?"—":Number(v).toLocaleString("zh-TW",{minimumFractionDigits:0,maximumFractionDigits:d});
@@ -115,7 +104,7 @@ function indicators(bars){
     const m=w.reduce((a,b)=>a+b,0)/20;
     const sd=Math.sqrt(w.reduce((a,b)=>a+(b-m)*(b-m),0)/20);
     return [m+2*sd,m,m-2*sd];});
-  return {closes,ma,ks,ds,hist,boll};
+  return {closes,ma,ks,ds,hist,ema:n=>ema(closes,n),boll};
 }
 function signals(bars){
   const {closes,ks,ds,hist,ma}=indicators(bars);const out=[];const n=bars.length;
@@ -210,14 +199,6 @@ const EXTRAS={
   pullback:[r=>`<span class="score">${fmt(r.score,0)}分</span>`,null],
 };
 function render(){
-  gooDetail=null;gooUsSymbol=null;
-  $("#segTw").className=page==="tw"?"on":"";
-  $("#segGoo").className=page==="gooaye"?"on":"";
-  $("#tabs").style.display=page==="tw"?"flex":"none";
-  $("#detail").style.display="none";
-  if(page==="gooaye"){$("#view").style.display="none";$("#gooaye").style.display="block";renderGooaye();return;}
-  $("#gooaye").style.display="none";
-  if(!DATA){$("#view").style.display="block";$("#view").innerHTML=`<div class="panel">資料載入中…</div>`;return;}
   $("#tabs").innerHTML=TABS.map(([k,t])=>
     `<button class="${tab===k?"on":""}" onclick="setTab('${k}')">${t}</button>`).join("");
   $("#detail").style.display="none";$("#view").style.display="block";
@@ -259,7 +240,7 @@ function zones(bars,price){
 function drawChartBase(barsAll,hover){
   const n=rangeMonths===1?22:rangeMonths===3?63:126;
   const bars=barsAll.slice(-n),base=barsAll.length-bars.length;
-  const {ma,hist,boll}=indicators(barsAll);
+  const {ma,hist,ema,boll}=indicators(barsAll);
   const cv=$("#kchart"),ctx=cv.getContext("2d");
   const W=cv.width=cv.clientWidth*2,H=cv.height=760;
   const padR=150,padL=20,padT=96,chartH=424,volY=padT+chartH+30,volH=90;
@@ -269,6 +250,8 @@ function drawChartBase(barsAll,hover){
   const cost=(curDetail&&curDetail.cost)||{};
   const extraVals=[];
   if(indShow.bollinger)bars.forEach((b,i)=>{const bb=boll[base+i];if(bb)extraVals.push(bb[0],bb[2]);});
+  [["mainCost","main"],["foreignCost","foreign"],["trustCost","trust"],["marginCost","margin"]]
+    .forEach(([k,ck])=>{if(indShow[k]&&cost[ck])cost[ck].slice(base).forEach(v=>{if(v)extraVals.push(v);});});
   extraVals.forEach(v=>{if(v>hi&&v<hi*1.25)hi=v;if(v<lo&&v>lo*0.75)lo=v;});
   const pad=(hi-lo)*0.07;hi+=pad*1.6;lo-=pad;
   const X=i=>padL+(i+0.5)/bars.length*(W-padL-padR);
@@ -277,8 +260,7 @@ function drawChartBase(barsAll,hover){
   for(let g=0;g<=4;g++){const v=lo+(hi-lo)*g/4,y=Y(v);
     ctx.strokeStyle="#2c2e38";ctx.beginPath();ctx.moveTo(padL,y);ctx.lineTo(W-padR,y);ctx.stroke();
     ctx.fillStyle="#9ea3af";ctx.fillText(fmt(v),W-padR+14,y+8);}
-  [[res,"壓力區","resZone"],[sup,"支撐區","supZone"]].forEach(([z,lab,zk],zi)=>{
-    if(!indShow[zk])return;
+  [[res,"壓力區"],[sup,"支撐區"]].forEach(([z,lab],zi)=>{
     ctx.fillStyle="rgba(150,155,168,.28)";
     ctx.fillRect(padL,Y(z[1]),W-padL-padR,Y(z[0])-Y(z[1]));
     const t=`${lab} ${fmt(z[0])}–${fmt(z[1])}`;
@@ -306,6 +288,11 @@ function drawChartBase(barsAll,hover){
     plot(bars.map((b,i)=>boll[base+i]?boll[base+i][j]:null),"#22d3ee",2,j===1?[2,6]:[7,6]));
   [[5,"ma5","#4da3ff"],[20,"ma20","#ffc107"],[60,"ma60","#e879f9"]].forEach(([n2,k,c])=>{
     if(indShow[k])plot(bars.map((b,i)=>ma(n2,base+i)),c,3);});
+  [[5,"ema5","#ff7ab6"],[20,"ema20","#38bdf8"],[60,"ema60","#fb923c"]].forEach(([n2,k,c])=>{
+    if(indShow[k]){const e=ema(n2);plot(bars.map((b,i)=>e[base+i]),c,2);}});
+  [["mainCost","main","#f87171"],["foreignCost","foreign","#a78bfa"],
+   ["trustCost","trust","#34d399"],["marginCost","margin","#f472b6"]].forEach(([k,ck,c])=>{
+    if(indShow[k]&&cost[ck])plot(cost[ck].slice(base,base+bars.length),c,2,[10,5]);});
   // event marker strip ABOVE price area (never overlays candles)
   const evs=((curDetail&&curDetail.events)||[]).filter(ev=>{
     const m=EV_META[ev.type];return m&&indShow[m[0]];});
@@ -362,16 +349,20 @@ function drawChartBase(barsAll,hover){
     const m5=ma(5,base+hover),m20=ma(20,base+hover);
     const el=document.querySelector("#kInfo");
     if(el){
+      const e5=ema(5)[base+hover],e20=ema(20)[base+hover],e60=ema(60)[base+hover];
       const cv2=k=>cost[k]?cost[k][base+hover]:null;
       const dayEv=evs.filter(ev=>ev.date===b[0]);
-      el.innerHTML=`<b>${b[0].replace(/-/g,"/")}</b><span>開 ${fmt(b[1])}</span><span>高 ${fmt(b[2])}</span><span>低 ${fmt(b[3])}</span><span>收 ${fmt(b[4])}</span><span class="${chg>=0?"up":"dn"}">漲跌 ${chg>0?"+":""}${fmt(chg)}%</span><span>量 ${fmt(b[5],0)}${curDetail&&curDetail.market==="US"?"股":"張"}</span>`
+      el.innerHTML=`<b>${b[0].replace(/-/g,"/")}</b><span>開 ${fmt(b[1])}</span><span>高 ${fmt(b[2])}</span><span>低 ${fmt(b[3])}</span><span>收 ${fmt(b[4])}</span><span class="${chg>=0?"up":"dn"}">漲跌 ${chg>0?"+":""}${fmt(chg)}%</span><span>量 ${fmt(b[5]/1000,0)}張</span>`
       +(indShow.ma5?`<span style="color:#4da3ff">MA5 ${m5?fmt(m5):"—"}</span>`:"")
       +(indShow.ma20?`<span style="color:#ffc107">MA20 ${m20?fmt(m20):"—"}</span>`:"")
       +(indShow.ma60?`<span style="color:#e879f9">MA60 ${ma(60,base+hover)?fmt(ma(60,base+hover)):"—"}</span>`:"")
-      +(cv2("main")?`<span style="color:#f87171">主力成本 ${fmt(cv2("main"))}</span>`:"")
-      +(cv2("foreign")?`<span style="color:#a78bfa">外資成本 ${fmt(cv2("foreign"))}</span>`:"")
-      +(cv2("trust")?`<span style="color:#34d399">投信成本 ${fmt(cv2("trust"))}</span>`:"")
-      +(cv2("margin")?`<span style="color:#f472b6">融資成本 ${fmt(cv2("margin"))}</span>`:"")
+      +(indShow.ema5?`<span style="color:#ff7ab6">EMA5 ${fmt(e5)}</span>`:"")
+      +(indShow.ema20?`<span style="color:#38bdf8">EMA20 ${fmt(e20)}</span>`:"")
+      +(indShow.ema60?`<span style="color:#fb923c">EMA60 ${fmt(e60)}</span>`:"")
+      +(indShow.mainCost&&cv2("main")?`<span style="color:#f87171">主力成本 ${fmt(cv2("main"))}</span>`:"")
+      +(indShow.foreignCost&&cv2("foreign")?`<span style="color:#a78bfa">外資成本 ${fmt(cv2("foreign"))}</span>`:"")
+      +(indShow.trustCost&&cv2("trust")?`<span style="color:#34d399">投信成本 ${fmt(cv2("trust"))}</span>`:"")
+      +(indShow.marginCost&&cv2("margin")?`<span style="color:#f472b6">融資成本 ${fmt(cv2("margin"))}</span>`:"")
       +dayEv.map(ev=>`<span class="tag" style="border-color:${EV_META[ev.type][2]};color:${EV_META[ev.type][2]}">${esc(ev.label)}</span>`).join("");
     }
   }
@@ -407,7 +398,7 @@ function openDetail(code){
   const trend=score>=3?"多方轉強":score===1?"多方":score===-1?"空方":"空方轉弱";
   const sig=signals(bars);
   const news=(d.news||[]);
-  $("#view").style.display="none";$("#gooaye").style.display="none";
+  $("#view").style.display="none";
   const el=$("#detail");el.style.display="block";
   el.innerHTML=`
    <button class="back" onclick="render()">← 返回</button>
@@ -416,14 +407,21 @@ function openDetail(code){
      <span class="price ${cls(d.changePct)}">${fmt(d.price)}</span></div>
      <div class="row"><span class="small">${esc(d.market||"")}・${esc(d.date||"")} 收盤</span>
      <span class="${cls(d.changePct)}">${arrow(d.changePct)} ${d.change>0?"+":""}${fmt(d.change)} (${d.changePct>0?"+":""}${fmt(d.changePct)}%)</span></div>
-     <div class="row" style="margin-top:14px"><b>日K線</b></div>
+     <div class="row" style="margin-top:14px"><b>日K線</b>
+       <span class="range">${[1,3,6].map(m=>`<button class="${rangeMonths===m?"on":""}" onclick="setRange(${m})">${m}個月</button>`).join("")}</span></div>
      <div class="small">開${fmt(d.open)} 高${fmt(d.high)} 低${fmt(d.low)} 收${fmt(d.price)}
       　<span style="color:var(--blue)">5MA ${fmt(m5)}</span>　<span style="color:var(--yel)">20MA ${fmt(m20)}</span></div>
      <details class="indset" open>
-       <summary>指標設定（打勾顯示；主力／外資／投信／融資成本顯示於圖上方資訊列）</summary>
+       <summary>指標設定（打勾顯示，預設全開）</summary>
        <div class="indgrid">
          <h4>MA：移動平均線</h4>
-         ${[["ma5","MA5","#4da3ff"],["ma20","MA20","#ffc107"],["ma60","MA60 季線","#e879f9"],["bollinger","布林軌道","#22d3ee"],["resZone","壓力區","#9ea3af"],["supZone","支撐區","#9ea3af"]]
+         ${[["ma5","MA5","#4da3ff"],["ma20","MA20","#ffc107"],["ma60","MA60 季線","#e879f9"]]
+           .map(([k,t,c])=>`<label><input type="checkbox" ${indShow[k]?"checked":""} onchange="setInd('${k}',this.checked)"><i style="background:${c}"></i>${t}</label>`).join("")}
+         <h4>EMA：指數平滑移動平均線</h4>
+         ${[["ema5","5EMA","#ff7ab6"],["ema20","20EMA","#38bdf8"],["ema60","60EMA","#fb923c"]]
+           .map(([k,t,c])=>`<label><input type="checkbox" ${indShow[k]?"checked":""} onchange="setInd('${k}',this.checked)"><i style="background:${c}"></i>${t}</label>`).join("")}
+         <h4>其他指標</h4>
+         ${[["mainCost","主力成本","#f87171"],["foreignCost","外資成本","#a78bfa"],["trustCost","投信成本","#34d399"],["marginCost","融資成本","#f472b6"],["bollinger","布林軌道","#22d3ee"]]
            .map(([k,t,c])=>`<label><input type="checkbox" ${indShow[k]?"checked":""} onchange="setInd('${k}',this.checked)"><i style="background:${c}"></i>${t}</label>`).join("")}
          <h4>事件標記（標在K線圖上方，不擋K線）</h4>
          ${[["evRevenue","月營收公告","#f59e0b"],["evQuarter","季財報公告","#fb923c"],["evExdiv","除權息","#f87171"],["evConf","法說會","#4ade80"],["evDisposition","處置區間","#facc15"]]
@@ -431,8 +429,7 @@ function openDetail(code){
        </div>
        <div class="small" style="margin-top:8px">成本線為估算：近6個月法人（主力＝外資＋投信＋自營）淨買超以當日收盤加權平均、賣超減倉、倉位歸零重置；融資成本以融資餘額增減同法估算，非實際持倉成本。事件來源：證交所／櫃買除權息預告、處置公告、重大訊息法說會公告；月營收／季財報公告日資料來源建置中，暫無標記。設定會記在這台裝置。</div>
      </details>
-     <div class="row" style="align-items:flex-end;gap:10px"><div class="kinfo" id="kInfo" style="flex:1"></div>
-       <span class="range" style="flex:none">${[1,3,6].map(m=>`<button class="${rangeMonths===m?"on":""}" onclick="setRange(${m})">${m}個月</button>`).join("")}</span></div>
+     <div class="kinfo" id="kInfo"></div>
      <canvas id="kchart"></canvas>
      <div class="note">壓力／支撐區依波段高低點群聚（±ATR）計算，隨顯示區間重算，僅供參考。</div>
      ${(()=>{const fut=(d.events||[]).filter(ev=>ev.date>(bars[bars.length-1]||[])[0]);
@@ -454,149 +451,16 @@ function openDetail(code){
        <div class="small">${esc(n.publisher||"")}　${esc((n.publishedAt||"").slice(0,16).replace("T"," "))}</div></li>`).join("")}</ul>`
        :`<div class="small">暫無相關新聞</div>`}
    </div>`;
-  if(gooDetail===code&&GOO){const gc=(GOO.cards||[]).find(x=>x.symbol===code);
-    const panel=$("#detail .panel");if(gc&&panel)panel.insertAdjacentHTML("beforeend",mentionsHtml(gc));}
   window.scrollTo(0,0);
   curBars=bars;curDetail=d;drawChart(bars);
 }
-function setRange(m){rangeMonths=m;if(gooUsSymbol)openGooaye(gooUsSymbol);else openDetail(detailCode);}
-const STANCE={bullish:["看多","st-bull"],bearish:["看空","st-bear"],neutral:["中立","st-neu"],mentioned:["僅提及","st-men"]};
-const GFILTERS=[["week","本週新提到"],["all","持續追蹤"],["tw","台股"],["us","美股"]];
-let page=location.hash==="#gooaye"?"gooaye":"tw", GOO=null, gFilter="week", gooDetail=null, gooUsSymbol=null;
-function setPage(p){
-  page=p; detailCode=null;
-  const h=p==="gooaye"?"#gooaye":"";
-  if(location.hash!==h) history.replaceState(null,"",h||location.pathname+location.search);
-  render(); window.scrollTo(0,0);
-}
-window.addEventListener("hashchange",()=>{page=location.hash==="#gooaye"?"gooaye":"tw";render();});
-function stanceTag(s){const [t,c]=STANCE[s]||[s,"st-men"];return `<span class="tag ${c}">${t}</span>`;}
-function pctTxt(v){return v==null?"—":`<span class="${cls(v)}">${v>0?"+":""}${fmt(v)}%</span>`;}
-function gooCard(c){
-  const ms=c.mentions||[], latest=ms[0]||{}, first=ms[ms.length-1]||{};
-  return `<article class="card" onclick="openGooaye('${esc(c.symbol)}')">
-    <div class="row"><span class="name">${esc(c.name)}</span><span class="code">${esc(c.symbol)}</span></div>
-    <div class="small">${c.market==="TW"?"台股":"美股"}・${esc(c.currency||"")}・${esc(c.asOfDate||"")} 收盤</div>
-    <div class="price ${cls(c.changePercent)}">${fmt(c.price)}</div>
-    <div class="${cls(c.changePercent)}">${arrow(c.changePercent)} ${c.change>0?"+":""}${fmt(c.change)} (${c.changePercent>0?"+":""}${fmt(c.changePercent)}%)</div>
-    <div class="tags">${stanceTag(c.latestStance)}${c.isThisWeek?`<span class="tag">本週新提到</span>`:""}</div>
-    <div style="line-height:1.6">${esc(latest.context||"")}</div>
-    <div class="small" style="margin-top:8px">最近提到：EP${latest.epNumber}（${esc(latest.publishedDate||"")}）・提到時收盤 ${fmt(latest.mentionClose)}（${esc(latest.mentionCloseDate||"")}）</div>
-    <div class="row small"><span>最近提到後 ${pctTxt(latest.sincePercent)}</span><span>首次提到後 ${pctTxt(first.sincePercent)}</span></div>
-    <div class="small" style="text-align:right">點看K線與提及紀錄 &gt;</div>
-  </article>`;
-}
-function renderGooaye(){
-  const el=$("#gooaye");
-  if(!GOO){el.innerHTML=`<div class="panel">股癌追蹤資料載入中…</div>`;return;}
-  const eps=(GOO.episodes||[]).slice().sort((a,b)=>b.epNumber-a.epNumber);
-  const cards=(GOO.cards||[]).filter(c=>
-    gFilter==="week"?c.isThisWeek:gFilter==="tw"?c.market==="TW":gFilter==="us"?c.market==="US":true);
-  el.innerHTML=`
-   <div class="note">資料整理自股癌節目實際內容（聽內容萃取、區分表態與僅提及），可能有遺漏，僅供追蹤參考、非投資建議。股價隨盤後排程自動更新；新集數由 Muse 聽完新內容後更新。</div>
-   ${eps.map(e=>`<div class="panel" style="margin-bottom:12px">
-     <div class="row"><b>${esc(e.title)}</b><span class="small">${esc(e.publishedDate)}・提到 ${e.mentionCount} 檔</span></div>
-     <div style="line-height:1.7;margin-top:6px">${esc(e.summary)}</div>
-     ${e.sourceUrl?`<div class="small"><a href="${esc(e.sourceUrl)}" target="_blank" rel="noopener" style="color:var(--blue)">節目來源</a></div>`:""}
-   </div>`).join("")}
-   <div class="tags" style="margin:14px 0">${GFILTERS.map(([k,t])=>
-     `<button class="fbtn ${gFilter===k?"on":""}" onclick="gFilter='${k}';renderGooaye()">${t}</button>`).join("")}
-     <span class="small">共 ${cards.length} 檔</span></div>
-   <div class="grid">${cards.map(gooCard).join("")}</div>`;
-}
-function mentionsHtml(c){
-  return `<h2 style="margin-top:20px">股癌提及紀錄</h2>`+(c.mentions||[]).map(m=>`
-   <div style="margin:12px 0;line-height:1.65">
-     <span class="tag">EP${m.epNumber}</span> ${stanceTag(m.stance)}
-     <span class="small">${esc(m.publishedDate||"")}・提到時收盤 ${fmt(m.mentionClose)}（${esc(m.mentionCloseDate||"")}）・提到後至今 ${pctTxt(m.sincePercent)}</span>
-     <div>${esc(m.context||"")}</div>
-   </div>`).join("");
-}
-function openGooaye(symbol){
-  const c=(GOO.cards||[]).find(x=>x.symbol===symbol);
-  if(!c)return;
-  if(c.market==="TW"&&DATA&&(DATA.details||{})[symbol]){
-    gooDetail=symbol;gooUsSymbol=null;
-    openDetail(symbol);
-    return;
-  }
-  if(c.market==="US"&&(c.bars||[]).length>=2){openUsDetail(c);return;}
-  $("#view").style.display="none";$("#gooaye").style.display="none";
-  const el=$("#detail");el.style.display="block";
-  el.innerHTML=`
-   <button class="back" onclick="render()">← 返回股癌追蹤</button>
-   <div class="panel" style="margin-top:14px">
-     <div class="row"><span class="name" style="font-size:26px">${esc(c.name)} <span class="code">${esc(c.symbol)}</span></span>
-     <span class="price ${cls(c.changePercent)}">${fmt(c.price)}</span></div>
-     <div class="row"><span class="small">${c.market==="TW"?"台股":"美股"}・${esc(c.currency||"")}・${esc(c.asOfDate||"")} 收盤</span>
-     <span class="${cls(c.changePercent)}">${arrow(c.changePercent)} ${c.change>0?"+":""}${fmt(c.change)} (${c.changePercent>0?"+":""}${fmt(c.changePercent)}%)</span></div>
-     <div class="tags">${stanceTag(c.latestStance)}</div>
-     ${mentionsHtml(c)}
-     <div class="note">整理自節目內容、可能遺漏，僅供參考、非投資建議。</div>
-   </div>`;
-  window.scrollTo(0,0);
-}
-
-function openUsDetail(c){
-  gooUsSymbol=c.symbol;gooDetail=null;detailCode=null;
-  const bars=c.bars,last=bars[bars.length-1],prev=bars[bars.length-2]||last;
-  const {ma,hist,ks,ds}=indicators(bars);const i=bars.length-1;
-  const m5=ma(5,i),m20=ma(20,i);
-  const score=(m5>m20?1:-1)+(c.price>m20?1:-1)+(hist[i]>0?1:-1);
-  const trend=score>=3?"多方轉強":score===1?"多方":score===-1?"空方":"空方轉弱";
-  const sig=signals(bars);
-  $("#view").style.display="none";$("#gooaye").style.display="none";
-  const el=$("#detail");el.style.display="block";
-  el.innerHTML=`
-   <button class="back" onclick="render()">← 返回股癌追蹤</button>
-   <div class="panel" style="margin-top:14px">
-     <div class="row"><span class="name" style="font-size:26px">${esc(c.name)} <span class="code">${esc(c.symbol)}</span></span>
-     <span class="price ${cls(c.changePercent)}">${fmt(c.price)}</span></div>
-     <div class="row"><span class="small">美股・${esc(c.currency||"USD")}・${esc(c.asOfDate||last[0])} 收盤</span>
-     <span class="${cls(c.changePercent)}">${arrow(c.changePercent)} ${c.change>0?"+":""}${fmt(c.change)} (${c.changePercent>0?"+":""}${fmt(c.changePercent)}%)</span></div>
-     <div class="tags">${stanceTag(c.latestStance)}${c.isThisWeek?`<span class="tag">本週新提到</span>`:""}</div>
-     <div class="row" style="margin-top:14px"><b>日K線</b></div>
-     <div class="small">開${fmt(last[1])} 高${fmt(last[2])} 低${fmt(last[3])} 收${fmt(last[4])}
-      　<span style="color:var(--blue)">5MA ${fmt(m5)}</span>　<span style="color:var(--yel)">20MA ${fmt(m20)}</span></div>
-     <details class="indset" open>
-       <summary>指標設定（打勾顯示）</summary>
-       <div class="indgrid">
-         <h4>MA：移動平均線</h4>
-         ${[["ma5","MA5","#4da3ff"],["ma20","MA20","#ffc107"],["ma60","MA60 季線","#e879f9"],["bollinger","布林軌道","#22d3ee"],["resZone","壓力區","#9ea3af"],["supZone","支撐區","#9ea3af"]]
-           .map(([k,t,col])=>`<label><input type="checkbox" ${indShow[k]?"checked":""} onchange="setInd('${k}',this.checked)"><i style="background:${col}"></i>${t}</label>`).join("")}
-       </div>
-       <div class="small" style="margin-top:8px">美股無法人／融資成本與台股事件標記，設定會記在這台裝置。</div>
-     </details>
-     <div class="row" style="align-items:flex-end;gap:10px"><div class="kinfo" id="kInfo" style="flex:1"></div>
-       <span class="range" style="flex:none">${[1,3,6].map(m=>`<button class="${rangeMonths===m?"on":""}" onclick="setRange(${m})">${m}個月</button>`).join("")}</span></div>
-     <canvas id="kchart"></canvas>
-     <div class="note">壓力／支撐區依波段高低點群聚（±ATR）計算，隨顯示區間重算，僅供參考。</div>
-     <div class="row"><span>多空趨勢 <span class="tag ${score>0?"bull":"bear"}">${trend}</span></span>
-     <span class="small">MACD柱 <span class="${cls(hist[i])}">${hist[i]>0?"+":""}${fmt(hist[i])}</span>　KD K${fmt(ks[i],0)} D${fmt(ds[i],0)}</span></div>
-     <h2 style="margin-top:20px">訊號（近20日）</h2>
-     ${sig.length?sig.map(x=>`<div style="margin:8px 0"><span class="tag">${x[0]} ${x[1]}</span>
-       <span class="small">${x[2]}　${x[3]}</span></div>`).join("")
-       :`<div class="small">近20日無明顯型態訊號</div>`}
-     <div class="boxes" style="margin-top:18px">
-       <div class="box"><span class="mut">開盤</span><br>${fmt(last[1])}</div>
-       <div class="box"><span class="mut">前收</span><br>${fmt(prev[4])}</div>
-       <div class="box"><span class="mut">今日高</span><br>${fmt(last[2])}</div>
-       <div class="box"><span class="mut">今日低</span><br>${fmt(last[3])}</div>
-     </div>
-     ${mentionsHtml(c)}
-     <div class="note">整理自節目內容、可能遺漏，僅供參考、非投資建議。</div>
-   </div>`;
-  window.scrollTo(0,0);
-  curBars=bars;curDetail={market:"US",cost:{},events:[]};drawChart(bars);
-}
-fetch("gooaye.json").then(r=>r.json()).then(d=>{GOO=d;if(page==="gooaye")render();})
-  .catch(e=>{if(page==="gooaye")$("#gooaye").innerHTML=`<div class="panel">股癌資料載入失敗：${esc(e.message)}</div>`;});
+function setRange(m){rangeMonths=m;openDetail(detailCode);}
 fetch("data.json").then(r=>r.json()).then(d=>{
   DATA=d;
   const gen=d.generatedAt?new Date(d.generatedAt):null;
   $("#genAt").textContent=gen?`資料更新：${gen.toLocaleString("zh-TW",{hour12:false})}（台北時間）`:"";
   render();
-}).catch(e=>{if(page==="tw")$("#view").innerHTML=`<div class="panel">資料載入失敗：${esc(e.message)}</div>`;});
+}).catch(e=>{$("#view").innerHTML=`<div class="panel">資料載入失敗：${esc(e.message)}</div>`;});
 </script>
 </body>
 </html>
