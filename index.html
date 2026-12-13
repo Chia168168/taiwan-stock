@@ -420,8 +420,7 @@ function openDetail(code){
      <span class="price ${cls(d.changePct)}">${fmt(d.price)}</span></div>
      <div class="row"><span class="small">${esc(d.market||"")}・${esc(d.date||"")} 收盤</span>
      <span class="${cls(d.changePct)}">${arrow(d.changePct)} ${d.change>0?"+":""}${fmt(d.change)} (${d.changePct>0?"+":""}${fmt(d.changePct)}%)</span></div>
-     <div class="row" style="margin-top:14px"><b>日K線</b>
-       <span class="range">${[1,3,6].map(m=>`<button class="${rangeMonths===m?"on":""}" onclick="setRange(${m})">${m}個月</button>`).join("")}</span></div>
+     <div class="row" style="margin-top:14px"><b>日K線</b></div>
      <div class="small">開${fmt(d.open)} 高${fmt(d.high)} 低${fmt(d.low)} 收${fmt(d.price)}
       　<span style="color:var(--blue)">5MA ${fmt(m5)}</span>　<span style="color:var(--yel)">20MA ${fmt(m20)}</span></div>
      <details class="indset" open>
@@ -439,7 +438,8 @@ function openDetail(code){
        </div>
        <div class="small" style="margin-top:8px">成本線為估算：近6個月法人（主力＝外資＋投信＋自營）淨買超以當日收盤加權平均、賣超減倉、倉位歸零重置；融資成本以融資餘額增減同法估算，非實際持倉成本。事件來源：證交所／櫃買除權息預告、處置公告、重大訊息法說會公告；月營收／季財報公告日資料來源建置中，暫無標記。設定會記在這台裝置。</div>
      </details>
-     <div class="kinfo" id="kInfo"></div>
+     <div class="row" style="align-items:flex-end;gap:10px"><div class="kinfo" id="kInfo" style="flex:1"></div>
+       <span class="range" style="flex:none">${[1,3,6].map(m=>`<button class="${rangeMonths===m?"on":""}" onclick="setRange(${m})">${m}個月</button>`).join("")}</span></div>
      <canvas id="kchart"></canvas>
      <div class="note">壓力／支撐區依波段高低點群聚（±ATR）計算，隨顯示區間重算，僅供參考。</div>
      ${(()=>{const fut=(d.events||[]).filter(ev=>ev.date>(bars[bars.length-1]||[])[0]);
