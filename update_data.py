@@ -44,6 +44,29 @@ WATCHLIST = [
     ("2884.TW", "玉山金", "2884", "stock"),
 ]
 
+# Self-selected watchlist (自選股): edit watchlist.json in the repo root
+# to choose which stocks get full server-side data (quotes, K-line
+# history, cost lines, news). Accepts a JSON list of codes or
+# {"codes": [...]}. Falls back to the WATCHLIST stocks above.
+SELF_WATCH_PATH = os.path.join(HERE, "watchlist.json")
+
+
+def load_self_codes():
+    try:
+        with open(SELF_WATCH_PATH, encoding="utf-8") as f:
+            raw = json.load(f)
+        codes = raw.get("codes", []) if isinstance(raw, dict) else raw
+        out = []
+        for c in codes:
+            c = str(c).strip().upper()
+            if c and c not in out:
+                out.append(c)
+        if out:
+            return out
+    except Exception as e:
+        print("watchlist.json not loaded:", e, file=sys.stderr)
+    return [code for _, _, code, kind in WATCHLIST if kind == "stock"]
+
 
 def fetch_json(url, timeout=30):
     req = urllib.request.Request(url, headers=UA)
@@ -1103,6 +1126,8 @@ def main():
     data = {
         "generatedAt": now.isoformat(),
         "watchlist": old.get("watchlist", []),
+        "selfWatch": old.get("selfWatch", []),
+        "names": old.get("names", {}),
         "sections": old.get("sections", {}),
         "details": old.get("details", {}),
     }
@@ -1185,8 +1210,8 @@ def main():
     for side in ("left", "right"):
         for r in sec.get(side, []):
             inst_by_code[r["code"]] = r
-    for symbol, name, code, kind in WATCHLIST:
-        entry = next((w for w in data["watchlist"]
+    def build_watch_entry(symbol, name, code, kind, old_list):
+        entry = next((w for w in old_list
                       if w.get("symbol") == symbol), None)
         try:
             chart = yahoo_chart(symbol, "6mo", "1d")
@@ -1206,11 +1231,46 @@ def main():
             }
         except Exception as e:
             print(f"watchlist {symbol} failed:", e, file=sys.stderr)
+        return entry
+
+    for symbol, name, code, kind in WATCHLIST:
+        entry = build_watch_entry(symbol, name, code, kind,
+                                  data["watchlist"])
         if entry:
             watch.append(entry)
         time.sleep(0.02)
     if watch:
         data["watchlist"] = watch
+
+    # Self-selected watchlist (自選股) from watchlist.json, plus a
+    # code -> [name, market] map so the page can search/add any stock.
+    if by_code:
+        fresh_names = {
+            c: [r["name"], r["market"]]
+            for c, r in by_code.items()
+            if is_common_stock(c) or c.startswith("00")
+        }
+        # Keep previously known names if one market's rows are missing
+        # this run, so OTC codes do not vanish from search.
+        data["names"] = {**data["names"], **fresh_names}
+    self_watch = []
+    for code in load_self_codes():
+        row = by_code.get(code) or {}
+        known = data["names"].get(code) or [code, "上市"]
+        market = row.get("market") or known[1]
+        name = row.get("name") or known[0]
+        symbol = code + (".TWO" if market == "上櫃" else ".TW")
+        entry = build_watch_entry(symbol, name, code, "stock",
+                                  data["selfWatch"])
+        if entry is None and symbol.endswith(".TW"):
+            # Market unknown this run (e.g. TPEx rows missing): retry OTC.
+            entry = build_watch_entry(code + ".TWO", name, code, "stock",
+                                      data["selfWatch"])
+        if entry:
+            self_watch.append(entry)
+        time.sleep(0.02)
+    if self_watch:
+        data["selfWatch"] = self_watch
 
     # Detail history + news for every code shown in rankings/watchlist.
     codes = {}
@@ -1222,6 +1282,9 @@ def main():
         if w["kind"] == "stock":
             codes[w["code"]] = (w["name"],
                                 "上櫃" if w["symbol"].endswith(".TWO") else "上市")
+    for w in data.get("selfWatch", []):
+        codes[w["code"]] = (w["name"],
+                            "上櫃" if w["symbol"].endswith(".TWO") else "上市")
     details = {}
     prefetch_charts([c + (".TWO" if m == "上櫃" else ".TW")
                      for c, (n, m) in codes.items()], range_="6mo")

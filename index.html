@@ -53,6 +53,10 @@ canvas{width:100%;height:auto;display:block}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}.chip{background:#2a2438;border:1px solid #4a3f6b;color:#d6c6ff;border-radius:999px;padding:3px 10px;font-size:13px;line-height:1.4}.score{display:inline-block;background:#3b2d5c;color:#e6dcff;border-radius:8px;padding:4px 10px;font-weight:700}
 .limit-up{background:#e03131;color:#fff;font-weight:700;border-radius:4px;padding:2px 8px;display:inline-block}.limit-dn{background:#0ca678;color:#fff;font-weight:700;border-radius:4px;padding:2px 8px;display:inline-block}
 footer{color:var(--mut);font-size:13px;padding:20px;line-height:1.7}
+.selfbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
+.selfbar input{flex:1;min-width:180px;background:#23252f;color:var(--text,#e8eaf0);border:1px solid #3a3d4a;border-radius:10px;padding:12px 14px;font-size:16px}
+.selfbar button,.rmbtn{background:#2e5cff;color:#fff;border:0;border-radius:10px;padding:12px 18px;font-size:15px;cursor:pointer}
+.rmbtn{background:#3a3d4a;padding:5px 10px;font-size:12px;border-radius:8px}
 @media(max-width:760px){.pair{grid-template-columns:1fr}.grid{grid-template-columns:1fr}h1{font-size:25px}.price{font-size:30px}}
 </style>
 </head>
@@ -73,9 +77,9 @@ footer{color:var(--mut);font-size:13px;padding:20px;line-height:1.7}
   壓力／支撐區依波段高低點群聚計算，AI自動追蹤強勢股、破底反彈、高檔回檔為條件評分，僅供參考、非投資建議。紅漲綠跌。
 </footer>
 <script>
-const TABS=[["ai","AI自動追蹤強勢股"],["rebound","破底反彈候選"],["pullback","高檔回檔警戒"],["volume","成交量/成交額"],
+const TABS=[["self","自選股"],["ai","AI自動追蹤強勢股"],["rebound","破底反彈候選"],["pullback","高檔回檔警戒"],["volume","成交量/成交額"],
 ["limit","漲停/跌停"],["contribution","指數貢獻"],["inst","法人買賣超"],["margin","融資增減"]];
-let DATA=null, tab="ai", detailCode=null, rangeMonths=3;
+let DATA=null, tab="self", detailCode=null, rangeMonths=3;
 let curBars=null, curDetail=null;
 const IND_DEFAULT={ma5:1,ma20:1,ma60:1,ema5:1,ema20:1,ema60:1,mainCost:1,foreignCost:1,trustCost:1,marginCost:1,bollinger:1,evRevenue:1,evQuarter:1,evExdiv:1,evConf:1,evDisposition:1};
 let indShow={...IND_DEFAULT};
@@ -140,7 +144,7 @@ function spark(points,color){
     <line x1="0" y1="${ay}" x2="${w}" y2="${ay}" stroke="#ffc107" stroke-width="1" opacity=".7"/>
     <polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2"/></svg>`;
 }
-function watchCard(w){
+function watchCard(w,removable){
   const bars=w.bars||[],{closes,ks,ds,hist,ma}=indicators(bars);
   const i=bars.length-1,m20=ma(20,i),m5=ma(5,i);
   const dev=m20?(closes[i]-m20)/m20*100:null;
@@ -155,7 +159,7 @@ function watchCard(w){
   const inst=(w.foreignLots!=null||w.trustLots!=null)
     ?`<div class="small">外資 ${fmt(w.foreignLots,0)}張　投信 ${fmt(w.trustLots,0)}張</div>`:"";
   return `<article class="card" onclick="openDetail('${w.code}')">
-    <div class="row"><span class="name">${esc(w.name)}</span><span class="code">${esc(w.code)}</span></div>
+    <div class="row"><span class="name">${esc(w.name)}</span><span class="code">${esc(w.code)}</span>${removable?`<button class="rmbtn" onclick="event.stopPropagation();removeSelf('${w.code}')">移除</button>`:""}</div>
     <div class="price ${cls(w.changePct)}">${fmt(w.price)}</div>
     <div class="${cls(w.changePct)}">${arrow(w.changePct)} ${w.change>0?"+":""}${fmt(w.change)} (${w.changePct>0?"+":""}${fmt(w.changePct)}%)</div>
     <div class="small">${esc((w.date||"").slice(5).replace("-","/"))} 開 ${fmt(w.open)}　高 ${fmt(w.high)}　低 ${fmt(w.low)}</div>
@@ -198,10 +202,106 @@ const EXTRAS={
   rebound:[r=>`<span class="score">${fmt(r.score,0)}分</span>`,null],
   pullback:[r=>`<span class="score">${fmt(r.score,0)}分</span>`,null],
 };
+const SELF_KEY="selfWatchCodesV1";
+const SELF_FETCHED={};
+function selfCodes(){
+  try{const v=JSON.parse(localStorage.getItem(SELF_KEY)||"null");
+    if(Array.isArray(v))return v;}catch(e){}
+  const d=(DATA.selfWatch||[]).map(w=>w.code);
+  return d.length?d:(DATA.watchlist||[]).filter(w=>w.kind==="stock").map(w=>w.code);
+}
+function saveSelf(codes){try{localStorage.setItem(SELF_KEY,JSON.stringify(codes));}catch(e){}}
+function selfEntry(code){
+  const sw=(DATA.selfWatch||[]).find(w=>w.code===code);if(sw)return sw;
+  const w=(DATA.watchlist||[]).find(w=>w.code===code);if(w)return w;
+  const d=(DATA.details||{})[code];
+  if(d)return {symbol:code+(d.market==="上櫃"?".TWO":".TW"),name:d.name,code,kind:"stock",
+    price:d.price,open:d.open,high:d.high,low:d.low,prevClose:d.prevClose,
+    change:d.change,changePct:d.changePct,date:d.date,intraday:null,bars:d.bars,
+    foreignLots:null,trustLots:null};
+  return SELF_FETCHED[code]||null;
+}
+async function fetchSelfYahoo(code){
+  if(SELF_FETCHED[code])return SELF_FETCHED[code];
+  const nm=(DATA.names||{})[code];
+  const suffixes=nm?(nm[1]==="上櫃"?[".TWO",".TW"]:[".TW",".TWO"]):[".TW",".TWO"];
+  for(const suf of suffixes){
+    try{
+      const r=await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${code}${suf}?range=6mo&interval=1d`);
+      const j=await r.json();const res=j.chart&&j.chart.result&&j.chart.result[0];
+      if(!res||!res.timestamp)continue;
+      const q=res.indicators.quote[0],bars=[];
+      res.timestamp.forEach((t,i)=>{
+        if(q.close[i]==null)return;
+        const dt=new Date(t*1000).toISOString().slice(0,10);
+        bars.push([dt,q.open[i],q.high[i],q.low[i],q.close[i],q.volume[i]||0]);});
+      if(bars.length<2)continue;
+      const last=bars[bars.length-1],prev=bars[bars.length-2];
+      const entry={symbol:code+suf,name:nm?nm[0]:code,code,kind:"stock",
+        price:last[4],open:last[1],high:last[2],low:last[3],prevClose:prev[4],
+        change:Math.round((last[4]-prev[4])*100)/100,
+        changePct:Math.round((last[4]-prev[4])/prev[4]*10000)/100,
+        date:last[0],intraday:null,bars,foreignLots:null,trustLots:null};
+      SELF_FETCHED[code]=entry;
+      DATA.details=DATA.details||{};
+      if(!DATA.details[code])DATA.details[code]={code,name:entry.name,
+        market:suf===".TWO"?"上櫃":"上市",price:last[4],open:last[1],high:last[2],
+        low:last[3],prevClose:prev[4],change:entry.change,changePct:entry.changePct,
+        date:last[0],bars,news:[],events:[],cost:{}};
+      return entry;
+    }catch(e){}
+  }
+  return null;
+}
+function renderSelf(){
+  const codes=selfCodes();
+  const opts=Object.entries(DATA.names||{}).map(([c,v])=>`<option value="${esc(c)}">${esc(v[0])} ${esc(c)}</option>`).join("");
+  const cards=codes.map(code=>{
+    const e=selfEntry(code);
+    if(e)return watchCard(e,true);
+    const nm=(DATA.names||{})[code];
+    return `<article class="card"><div class="row"><span class="name">${esc(nm?nm[0]:code)}</span><span class="code">${esc(code)}</span><button class="rmbtn" onclick="removeSelf('${code}')">移除</button></div><div class="small" id="selfload-${code}">載入資料中…</div></article>`;
+  }).join("");
+  $("#view").innerHTML=`
+    <div class="selfbar">
+      <input id="selfInput" list="selfNames" placeholder="輸入股票代號或名稱，例如 2330 或 台積電" onkeydown="if(event.key==='Enter')addSelf()">
+      <datalist id="selfNames">${opts}</datalist>
+      <button onclick="addSelf()">＋ 加入自選</button>
+    </div>
+    <div class="note">自選清單存在這台裝置的瀏覽器；點卡片看K線與訊號。想讓某檔也有法人成本線與新聞，把代號加進 repo 的 watchlist.json，下次盤後更新就會產生。</div>
+    <div class="grid">${cards||`<div class="panel">還沒有自選股，先在上方加入一檔吧。</div>`}</div>`;
+  codes.forEach(code=>{
+    if(!selfEntry(code))fetchSelfYahoo(code).then(e=>{
+      if(tab!=="self")return;
+      if(e)renderSelf();
+      else{const el=document.getElementById("selfload-"+code);if(el)el.textContent="查無此代號資料，請確認代號是否正確。";}
+    });
+  });
+}
+function addSelf(){
+  const inp=$("#selfInput");let v=(inp.value||"").trim();if(!v)return;
+  const names=DATA.names||{};
+  let code=null;
+  if(names[v])code=v;
+  else if(/^[0-9A-Za-z]{4,6}$/.test(v))code=v.toUpperCase();
+  else{const hit=Object.entries(names).find(([c,n])=>n[0].includes(v));if(hit)code=hit[0];}
+  if(!code){alert("找不到這檔股票，請輸入代號或完整名稱");return;}
+  const codes=selfCodes();
+  if(!codes.includes(code)){codes.push(code);saveSelf(codes);}
+  renderSelf();
+}
+function removeSelf(code){saveSelf(selfCodes().filter(c=>c!==code));renderSelf();}
+function toggleSelf(code){
+  const codes=selfCodes();
+  if(codes.includes(code))saveSelf(codes.filter(c=>c!==code));
+  else{codes.push(code);saveSelf(codes);}
+  openDetail(code);
+}
 function render(){
   $("#tabs").innerHTML=TABS.map(([k,t])=>
     `<button class="${tab===k?"on":""}" onclick="setTab('${k}')">${t}</button>`).join("");
   $("#detail").style.display="none";$("#view").style.display="block";
+  if(tab==="self"){renderSelf();return;}
   if(tab==="watch"){
     $("#view").innerHTML=`<div class="grid">${(DATA.watchlist||[]).map(watchCard).join("")}</div>`;
     return;
@@ -402,6 +502,7 @@ function openDetail(code){
   const el=$("#detail");el.style.display="block";
   el.innerHTML=`
    <button class="back" onclick="render()">← 返回</button>
+   ${/^[0-9A-Za-z]{4,6}$/.test(code)?`<button class="back" style="margin-left:8px" onclick="toggleSelf('${code}')">${selfCodes().includes(code)?"✓ 已在自選（點按移除）":"＋ 加入自選"}</button>`:""}
    <div class="panel" style="margin-top:14px">
      <div class="row"><span class="name" style="font-size:26px">${esc(d.name)} <span class="code">${esc(code)}</span></span>
      <span class="price ${cls(d.changePct)}">${fmt(d.price)}</span></div>
