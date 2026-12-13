@@ -1,0 +1,876 @@
+#!/usr/bin/env python3
+"""Fetch Taiwan after-hours market data and rewrite data.json.
+
+Sources (all public, no API key):
+- TWSE / TPEx official after-hours endpoints for rankings
+  (volume, amount, limit up/down, institutional, margin).
+- Yahoo Finance chart/search for watchlist quotes, K-line history, news.
+
+Each section is updated independently: if a source fails or has not
+published yet, the previous section data is kept with its original date.
+Only the Python standard library is used, so GitHub Actions needs no
+pip install step.
+"""
+import json
+import math
+import os
+import sys
+import time
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DATA_PATH = os.path.join(HERE, "data.json")
+TPE = timezone(timedelta(hours=8))
+UA = {"User-Agent": "Mozilla/5.0 (compatible; taiwan-stock-site/1.0)"}
+
+INST_MAP = {}
+_CHART_CACHE = {}
+MARGIN_MAP = {}
+
+WATCHLIST = [
+    ("^TWII", "加權指數", "大盤", "index"),
+    ("0050.TW", "元大台灣50", "0050", "stock"),
+    ("2330.TW", "台積電", "2330", "stock"),
+    ("2327.TW", "國巨", "2327", "stock"),
+    ("2313.TW", "華通", "2313", "stock"),
+    ("2344.TW", "華邦電", "2344", "stock"),
+    ("1802.TW", "台玻", "1802", "stock"),
+    ("1815.TWO", "富喬", "1815", "stock"),
+    ("3105.TWO", "穩懋", "3105", "stock"),
+    ("2303.TW", "聯電", "2303", "stock"),
+    ("2884.TW", "玉山金", "2884", "stock"),
+]
+
+
+def fetch_json(url, timeout=30):
+    req = urllib.request.Request(url, headers=UA)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def num(s):
+    if s is None:
+        return None
+    if isinstance(s, (int, float)):
+        return float(s)
+    s = str(s).replace(",", "").replace("+", "").strip()
+    if s in ("", "--", "---", "X", "除權息"):
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def roc_to_iso(s):
+    """'1151211' or '115/12/11' -> '2026-12-11'."""
+    s = str(s).replace("/", "").replace("年", "").replace("月", "") \
+        .replace("日", "").strip()
+    if len(s) == 7 and s.isdigit():
+        return f"{int(s[:3]) + 1911:04d}-{s[3:5]}-{s[5:7]}"
+    return None
+
+
+def is_common_stock(code):
+    """Listed/OTC common stock: 4-digit code, not ETF (00xx) / warrant."""
+    return len(code) == 4 and code.isdigit() and not code.startswith("00")
+
+
+# ---------------------------------------------------------------- TWSE/TPEx
+def twse_daily(date):
+    """All listed stocks daily quotes for a date (YYYYMMDD)."""
+    url = ("https://www.twse.com.tw/exchangeReport/MI_INDEX"
+           f"?response=json&date={date}&type=ALLBUT0999")
+    d = fetch_json(url)
+    if d.get("stat") != "OK":
+        return None, []
+    rows = []
+    for table in d.get("tables", []):
+        fields = table.get("fields") or []
+        if "證券代號" not in fields or "收盤價" not in fields:
+            continue
+        idx = {f: i for i, f in enumerate(fields)}
+        for r in table.get("data", []):
+            code = str(r[idx["證券代號"]]).strip()
+            close = num(r[idx["收盤價"]])
+            if close is None:
+                continue
+            sign = str(r[idx.get("漲跌(+/-)", -1)]) if "漲跌(+/-)" in idx else ""
+            diff = num(r[idx["漲跌價差"]]) if "漲跌價差" in idx else None
+            if diff is not None and "-" in sign:
+                diff = -abs(diff)
+            rows.append({
+                "code": code,
+                "name": str(r[idx["證券名稱"]]).strip().rstrip("*"),
+                "market": "上市",
+                "open": num(r[idx["開盤價"]]) if "開盤價" in idx else None,
+                "high": num(r[idx["最高價"]]) if "最高價" in idx else None,
+                "low": num(r[idx["最低價"]]) if "最低價" in idx else None,
+                "close": close,
+                "change": diff,
+                "volumeLots": (num(r[idx["成交股數"]]) or 0) / 1000
+                if "成交股數" in idx else None,
+                "amountYi": (num(r[idx["成交金額"]]) or 0) / 1e8
+                if "成交金額" in idx else None,
+            })
+    iso = f"{date[:4]}-{date[4:6]}-{date[6:8]}"
+    return roc_to_iso(d.get("date", "")) or iso, rows
+
+
+def tpex_daily(date_iso):
+    """OTC daily quotes. TPEx openapi returns the latest trading day."""
+    url = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes"
+    data = fetch_json(url)
+    rows = []
+    day = None
+    for r in data:
+        code = str(r.get("SecuritiesCompanyCode", "")).strip()
+        close = num(r.get("Close"))
+        if close is None or not code:
+            continue
+        day = roc_to_iso(r.get("Date", "")) or day
+        diff = num(r.get("Change"))
+        rows.append({
+            "code": code,
+            "name": str(r.get("CompanyName", "")).strip().rstrip("*"),
+            "market": "上櫃",
+            "open": num(r.get("Open")),
+            "high": num(r.get("High")),
+            "low": num(r.get("Low")),
+            "close": close,
+            "change": diff,
+            "volumeLots": (num(r.get("TradingShares")) or 0) / 1000,
+            "amountYi": (num(r.get("TransactionAmount")) or 0) / 1e8,
+        })
+    return day, rows
+
+
+def tick(price):
+    if price < 10: return 0.01
+    if price < 50: return 0.05
+    if price < 100: return 0.1
+    if price < 500: return 0.5
+    if price < 1000: return 1.0
+    return 5.0
+
+
+def limit_prices(prev):
+    t = tick(prev)
+    up = math.floor(prev * 1.10 / t + 1e-9) * t
+    dn = math.ceil(prev * 0.90 / t - 1e-9) * t
+    return round(up, 2), round(dn, 2)
+
+
+def enrich(rows):
+    for r in rows:
+        prev = None
+        if r["change"] is not None:
+            prev = r["close"] - r["change"]
+        r["prevClose"] = prev
+        r["changePct"] = (r["change"] / prev * 100) if prev else None
+    return rows
+
+
+def top(rows, key, n=10, reverse=True):
+    vals = [r for r in rows if r.get(key) is not None]
+    vals.sort(key=lambda r: r[key], reverse=reverse)
+    return vals[:n]
+
+
+def slim(r, **extra):
+    out = {k: r.get(k) for k in
+           ("code", "name", "market", "close", "changePct", "volumeLots",
+            "amountYi")}
+    if out.get("changePct") is not None:
+        out["changePct"] = round(out["changePct"], 2)
+    if out.get("volumeLots") is not None:
+        out["volumeLots"] = round(out["volumeLots"])
+    if out.get("amountYi") is not None:
+        out["amountYi"] = round(out["amountYi"], 2)
+    out.update(extra)
+    return out
+
+
+def section_volume_limit(rows, date):
+    stocks = [r for r in rows if is_common_stock(r["code"])]
+    vol = [slim(r) for r in top(stocks, "volumeLots")]
+    amt = [slim(r) for r in top(stocks, "amountYi")]
+    ups, dns = [], []
+    for r in stocks:
+        if not r["prevClose"]:
+            continue
+        up, dn = limit_prices(r["prevClose"])
+        if abs(r["close"] - up) < 0.011:
+            tag = "一字漲停" if r["open"] == r["high"] == r["low"] == r["close"] else None
+            ups.append(slim(r, tag=tag))
+        elif abs(r["close"] - dn) < 0.011:
+            tag = "一字跌停" if r["open"] == r["high"] == r["low"] == r["close"] else None
+            dns.append(slim(r, tag=tag))
+    ups.sort(key=lambda r: -(r["amountYi"] or 0))
+    dns.sort(key=lambda r: -(r["amountYi"] or 0))
+    return {
+        "volume": {"date": date, "leftTitle": "成交量排行", "left": vol,
+                   "rightTitle": "成交額排行", "right": amt,
+                   "note": "上市＋上櫃個股合併（不含 ETF、權證、興櫃），盤後官方資料。"},
+        "limit": {"date": date, "leftTitle": "漲停股", "left": ups[:10],
+                  "leftTotal": len(ups), "rightTitle": "跌停股",
+                  "right": dns[:10], "rightTotal": len(dns),
+                  "note": "以收盤價等於當日漲跌停價判定（含一字漲跌停），依成交額排序取前 10；上市＋上櫃個股，不含 ETF、興櫃。"},
+    }
+
+
+def twse_shares():
+    """Issued shares per listed company, for index contribution."""
+    url = "https://openapi.twse.com.tw/v1/opendata/t187ap03_L"
+    data = fetch_json(url)
+    out = {}
+    for r in data:
+        code = str(r.get("公司代號", "")).strip()
+        shares = num(r.get("已發行普通股數或TDR原股發行股數"))
+        if code and shares:
+            out[code] = shares
+    return out
+
+
+def section_contribution(rows, date, prev_index):
+    shares = twse_shares()
+    listed = [r for r in rows if r["market"] == "上市"
+              and is_common_stock(r["code"]) and r["code"] in shares
+              and r["prevClose"]]
+    total_prev_cap = sum(shares[r["code"]] * r["prevClose"] for r in listed)
+    if not total_prev_cap or not prev_index:
+        raise RuntimeError("contribution inputs missing")
+    for r in listed:
+        r["contribPts"] = (shares[r["code"]] * (r["change"] or 0)
+                           / total_prev_cap * prev_index)
+    pos = [slim(r, contribPts=round(r["contribPts"], 2))
+           for r in top(listed, "contribPts") if r["contribPts"] > 0]
+    neg = [slim(r, contribPts=round(r["contribPts"], 2))
+           for r in top(listed, "contribPts", reverse=False)
+           if r["contribPts"] < 0]
+    return {"date": date, "leftTitle": "正貢獻前 10", "left": pos,
+            "rightTitle": "負貢獻前 10", "right": neg,
+            "note": "貢獻點數依「發行股數×漲跌金額÷上市總市值×前日指數」估算；上櫃股票不在加權指數成分內，故只有上市股。"}
+
+
+def section_institutional(rows_by_code, date_compact):
+    inst = {}
+    # TWSE T86
+    url = ("https://www.twse.com.tw/fund/T86?response=json"
+           f"&date={date_compact}&selectType=ALLBUT0999")
+    d = fetch_json(url)
+    if d.get("stat") == "OK":
+        fields = d.get("fields", [])
+        idx = {f: i for i, f in enumerate(fields)}
+        def col(r, names):
+            for n in names:
+                if n in idx:
+                    v = num(r[idx[n]])
+                    if v is not None:
+                        return v / 1000
+            return 0
+        for r in d.get("data", []):
+            code = str(r[0]).strip()
+            foreign = col(r, ["外陸資買賣超股數(不含外資自營商)",
+                              "外資買賣超股數"])
+            trust = col(r, ["投信買賣超股數"])
+            dealer = col(r, ["自營商買賣超股數"])
+            total = col(r, ["三大法人買賣超股數"])
+            inst[code] = (foreign, trust, dealer, total)
+    INST_MAP.update(inst)
+    # TPEx institutional (latest day)
+    try:
+        data = fetch_json(
+            "https://www.tpex.org.tw/openapi/v1/tpex_3insti_daily_trading")
+        for r in data:
+            code = str(r.get("SecuritiesCompanyCode", "")).strip()
+            if not code or code in inst:
+                continue
+            def g(*keys):
+                for k in keys:
+                    v = num(r.get(k))
+                    if v is not None:
+                        return v / 1000
+                return 0
+            foreign = g("ForeignInvestorsIncludeMainlandAreaInvestors-Difference",
+                        "ForeignInvestors-Difference")
+            trust = g("SecuritiesInvestmentTrustCompanies-Difference")
+            dealer = g("Dealers-Difference")
+            total = g("TotalDifference")
+            if total == 0:
+                total = foreign + trust + dealer
+            inst[code] = (foreign, trust, dealer, total)
+    except Exception as e:
+        print("TPEx institutional failed:", e, file=sys.stderr)
+    INST_MAP.update(inst)
+    merged = []
+    for code, (f, t, dl, total) in inst.items():
+        r = rows_by_code.get(code)
+        if not r or not is_common_stock(code):
+            continue
+        merged.append(slim(r, foreignLots=round(f), trustLots=round(t),
+                           dealerLots=round(dl), instTotalLots=round(total)))
+    buy = sorted(merged, key=lambda r: -r["instTotalLots"])[:10]
+    sell = sorted(merged, key=lambda r: r["instTotalLots"])[:10]
+    return {"date": None, "leftTitle": "三大法人買超前 10", "left": buy,
+            "rightTitle": "三大法人賣超前 10", "right": sell,
+            "note": "外資＋投信＋自營合計買賣超（張），上市＋上櫃個股合併；約下午 3 點後更新當日數字。"}
+
+
+def section_margin(rows_by_code, date_compact):
+    margin = {}
+    url = ("https://www.twse.com.tw/exchangeReport/MI_MARGN?response=json"
+           f"&date={date_compact}&selectType=ALL")
+    d = fetch_json(url)
+    if d.get("stat") == "OK":
+        for table in d.get("tables", []):
+            fields = table.get("fields") or []
+            if "代號" not in fields:
+                continue
+            idx = {f: i for i, f in enumerate(fields)}
+            # 融資 columns: 買進 賣出 現金償還 前日餘額 今日餘額 限額
+            for r in table.get("data", []):
+                code = str(r[idx["代號"]]).strip()
+                # find 今日餘額 columns (融資 first, 融券 second)
+                today_idx = [i for i, f in enumerate(fields) if f == "今日餘額"]
+                prev_idx = [i for i, f in enumerate(fields) if f == "前日餘額"]
+                limit_idx = [i for i, f in enumerate(fields) if f == "限額"]
+                if not today_idx or not prev_idx:
+                    continue
+                bal = num(r[today_idx[0]])
+                prev = num(r[prev_idx[0]])
+                lim = num(r[limit_idx[0]]) if limit_idx else None
+                if bal is None or prev is None:
+                    continue
+                margin[code] = (bal, bal - prev,
+                                bal / lim * 100 if lim else None)
+    try:
+        data = fetch_json(
+            "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_margin_balance")
+        for r in data:
+            code = str(r.get("SecuritiesCompanyCode", "")).strip()
+            if not code or code in margin:
+                continue
+            bal = num(r.get("MarginPurchaseBalance"))
+            prev = num(r.get("MarginPurchaseBalancePreviousDay"))
+            lim = num(r.get("MarginPurchaseQuota"))
+            if bal is None or prev is None:
+                continue
+            margin[code] = (bal, bal - prev, bal / lim * 100 if lim else None)
+    except Exception as e:
+        print("TPEx margin failed:", e, file=sys.stderr)
+    MARGIN_MAP.update(margin)
+    merged = []
+    for code, (bal, delta, use) in margin.items():
+        r = rows_by_code.get(code)
+        if not r or not is_common_stock(code):
+            continue
+        merged.append(slim(r, marginBalanceLots=round(bal),
+                           marginDeltaLots=round(delta),
+                           marginUsePct=round(use, 2) if use else None))
+    inc = sorted(merged, key=lambda r: -r["marginDeltaLots"])[:10]
+    dec = sorted(merged, key=lambda r: r["marginDeltaLots"])[:10]
+    return {"date": None, "leftTitle": "融資增加前 10", "left": inc,
+            "rightTitle": "融資減少前 10", "right": dec,
+            "note": "融資餘額單日增減（張），上市＋上櫃個股合併；晚間資料公布後更新，未公布時顯示前一交易日。"}
+
+
+# ------------------------------------------------------------------- Yahoo
+def yahoo_chart(symbol, range_="6mo", interval="1d"):
+    key = (symbol, range_, interval)
+    if key in _CHART_CACHE:
+        return _CHART_CACHE[key]
+    url = ("https://query1.finance.yahoo.com/v8/finance/chart/"
+           + urllib.parse.quote(symbol)
+           + f"?range={range_}&interval={interval}")
+    d = fetch_json(url)
+    result = (d.get("chart", {}).get("result") or [None])[0]
+    if not result:
+        return None
+    ts = result.get("timestamp") or []
+    q = (result.get("indicators", {}).get("quote") or [{}])[0]
+    bars = []
+    for i, t in enumerate(ts):
+        o, h, l, c = (q.get(k, [None] * len(ts))[i]
+                      for k in ("open", "high", "low", "close"))
+        v = q.get("volume", [None] * len(ts))[i]
+        if None in (o, h, l, c):
+            continue
+        day = datetime.fromtimestamp(t, TPE).strftime("%Y-%m-%d")
+        bars.append([day, round(o, 2), round(h, 2), round(l, 2),
+                     round(c, 2), int(v or 0)])
+    meta = result.get("meta", {})
+    out = {"bars": bars, "meta": meta}
+    _CHART_CACHE[key] = out
+    return out
+
+
+def prefetch_charts(symbols, range_="3mo"):
+    from concurrent.futures import ThreadPoolExecutor
+    todo = [s for s in dict.fromkeys(symbols)
+            if (s, range_, "1d") not in _CHART_CACHE]
+    def one(sym):
+        try:
+            yahoo_chart(sym, range_, "1d")
+        except Exception:
+            pass
+    if todo:
+        with ThreadPoolExecutor(max_workers=10) as ex:
+            list(ex.map(one, todo))
+
+
+def yahoo_intraday(symbol):
+    try:
+        d = yahoo_chart(symbol, "1d", "5m")
+        if not d:
+            return []
+        return [b[4] for b in d["bars"]]
+    except Exception:
+        return []
+
+
+def yahoo_news(code, name):
+    """Related news via Google News RSS (zh-TW); title must mention
+    the company name or code, otherwise the list stays empty."""
+    import xml.etree.ElementTree as ET
+    from email.utils import parsedate_to_datetime
+    try:
+        q = urllib.parse.quote(f"{code} {name}")
+        url = (f"https://news.google.com/rss/search?q={q}"
+               "&hl=zh-TW&gl=TW&ceid=TW:zh-Hant")
+        req = urllib.request.Request(url, headers=UA)
+        with urllib.request.urlopen(req, timeout=20) as r:
+            root = ET.fromstring(r.read())
+        out = []
+        for item in root.iter("item"):
+            title = (item.findtext("title") or "").strip()
+            # Google appends " - 來源" to titles
+            clean = title.rsplit(" - ", 1)[0] if " - " in title else title
+            if name not in clean and code not in clean:
+                continue
+            src = item.find("source")
+            pub = item.findtext("pubDate")
+            try:
+                published = parsedate_to_datetime(pub).astimezone(TPE).isoformat() if pub else None
+            except Exception:
+                published = None
+            out.append({
+                "title": clean,
+                "publisher": src.text if src is not None else "",
+                "link": item.findtext("link") or "",
+                "publishedAt": published,
+            })
+            if len(out) >= 5:
+                break
+        return out
+    except Exception:
+        return []
+
+
+def indicators(bars):
+    closes = [b[4] for b in bars]
+    def ma(n, i):
+        return sum(closes[i - n + 1:i + 1]) / n if i >= n - 1 else None
+    # KD
+    K = D = 50.0
+    ks, ds = [], []
+    for i, b in enumerate(bars):
+        win = bars[max(0, i - 8):i + 1]
+        lo = min(x[3] for x in win); hi = max(x[2] for x in win)
+        rsv = 50 if hi == lo else (b[4] - lo) / (hi - lo) * 100
+        K = K * 2 / 3 + rsv / 3; D = D * 2 / 3 + K / 3
+        ks.append(K); ds.append(D)
+    def ema(vals, n):
+        k = 2 / (n + 1); e = vals[0]; out = []
+        for v in vals:
+            e = v * k + e * (1 - k); out.append(e)
+        return out
+    dif = [a - b for a, b in zip(ema(closes, 12), ema(closes, 26))]
+    dea = ema(dif, 9)
+    hist = [2 * (a - b) for a, b in zip(dif, dea)]
+    return closes, ks, ds, hist, ma
+
+
+def ai_strong(rows, date):
+    cands = [r for r in rows if is_common_stock(r["code"])
+             and (r["amountYi"] or 0) >= 1.5
+             and r["changePct"] is not None]
+    cands.sort(key=lambda r: -(r["changePct"] + min(r["amountYi"], 30) / 10))
+    prefetch_charts([r["code"] + (".TW" if r["market"] == "上市" else ".TWO")
+                     for r in cands[:45]])
+    scored = []
+    for r in cands[:45]:
+        sym = r["code"] + (".TW" if r["market"] == "上市" else ".TWO")
+        try:
+            chart = yahoo_chart(sym, "3mo", "1d")
+        except Exception:
+            chart = None
+        if not chart or len(chart["bars"]) < 25:
+            continue
+        bars = chart["bars"]
+        closes, ks, ds, hist, ma = indicators(bars)
+        i = len(bars) - 1
+        vols = [b[5] for b in bars]
+        avg_vol = sum(vols[-21:-1]) / 20 if len(vols) > 20 else 0
+        vol_ratio = vols[-1] / avg_vol if avg_vol else 0
+        m5, m20 = ma(5, i), ma(20, i)
+        score, reasons = 0, []
+        pct = r["changePct"]
+        score += max(0, min(pct, 10)) * 3
+        if pct >= 9.5:
+            reasons.append("接近漲停")
+        if vol_ratio >= 1.5:
+            score += min(vol_ratio, 10) * 2
+            reasons.append(f"量比{vol_ratio:.1f}倍")
+        if m20 and closes[-1] > m20:
+            if closes[-2] <= (ma(20, i - 1) or 0):
+                score += 12; reasons.append("突破MA20")
+            else:
+                score += 8; reasons.append("站上MA20")
+        if m5 and m20 and m5 > m20:
+            score += 8; reasons.append("MA5>MA20")
+        if ks[-2] <= ds[-2] and ks[-1] > ds[-1]:
+            score += 8; reasons.append("KD黃金交叉")
+        if hist[-2] <= 0 < hist[-1]:
+            score += 8; reasons.append("MACD柱翻正")
+        if closes[-1] >= max(b[4] for b in bars[-21:-1]):
+            score += 10; reasons.append("突破20日高")
+        if bars[-1][2] > bars[-1][3] and \
+                (closes[-1] - bars[-1][3]) / (bars[-1][2] - bars[-1][3]) > 0.9:
+            score += 4; reasons.append("收盤近最高")
+        if ks[-1] > 85:
+            score -= 8
+        scored.append(slim(r, score=round(score), reasons=reasons[:4]))
+        time.sleep(0.02)
+    scored.sort(key=lambda r: -r["score"])
+    return {"date": date, "leftTitle": "AI追蹤強勢股 Top 10",
+            "left": scored[:10], "rightTitle": None, "right": [],
+            "note": "評分（滿分約 100）：今日漲幅、量比（對前20日均量）、突破/站上MA20、MA5>MA20、KD、MACD柱、突破20日高、收盤近最高；成交額1.5億以上個股，KD過熱扣分。僅供參考，非投資建議。"}
+
+
+
+def rsi14(closes):
+    if len(closes) < 15:
+        return 50.0
+    gains = losses = 0.0
+    for i in range(len(closes) - 14, len(closes)):
+        d = closes[i] - closes[i - 1]
+        gains += max(d, 0); losses += max(-d, 0)
+    if losses == 0:
+        return 100.0
+    rs = (gains / 14) / (losses / 14)
+    return 100 - 100 / (1 + rs)
+
+
+def _candidate_history(r):
+    sym = r["code"] + (".TW" if r["market"] == "上市" else ".TWO")
+    try:
+        chart = yahoo_chart(sym, "3mo", "1d")
+    except Exception:
+        return None
+    if not chart or len(chart["bars"]) < 25:
+        return None
+    return chart["bars"]
+
+
+def section_rebound(rows, date):
+    """破底反彈候選: oversold stocks that may be stabilising."""
+    cands = [r for r in rows if is_common_stock(r["code"])
+             and (r["amountYi"] or 0) >= 1.0
+             and r["changePct"] is not None and r["changePct"] < 0]
+    cands.sort(key=lambda r: r["changePct"])
+    pool = {r["code"]: r for r in cands[:45]}
+    for code, vals in INST_MAP.items():
+        r = next((x for x in rows if x["code"] == code), None)
+        if r and vals[3] > 800 and (r["amountYi"] or 0) >= 1.0:
+            pool[code] = r
+    prefetch_charts([r["code"] + (".TW" if r["market"] == "上市" else ".TWO")
+                     for r in pool.values()])
+    scored = []
+    for r in pool.values():
+        bars = _candidate_history(r)
+        if not bars:
+            continue
+        closes, ks, ds, hist, ma = indicators(bars)
+        i = len(bars) - 1
+        m20 = ma(20, i)
+        if not m20:
+            continue
+        dev = (closes[i] - m20) / m20 * 100
+        if dev > -3:
+            continue
+        rsi = rsi14(closes)
+        vols = [b[5] for b in bars]
+        avg_vol = sum(vols[-21:-1]) / 20 if len(vols) > 20 else 0
+        vol_ratio = vols[-1] / avg_vol if avg_vol else 0
+        score, reasons = 0.0, []
+        score += min(abs(dev), 20) * 1.5
+        reasons.append(f"MA20乖離{dev:.1f}%")
+        if rsi < 35:
+            score += min((35 - rsi) * 1.2, 25)
+            reasons.append(f"RSI超賣{rsi:.0f}")
+        if ks[-1] < 25 and ks[-2] <= ds[-2] and ks[-1] > ds[-1]:
+            score += 15; reasons.append("KD低檔金叉")
+        elif ks[-1] < 20:
+            score += 8; reasons.append("KD低檔")
+        if 0 < vol_ratio < 0.7:
+            score += 10; reasons.append("量縮止穩")
+        b = bars[-1]
+        body = abs(b[4] - b[1]); lower = min(b[1], b[4]) - b[3]
+        if body > 0 and lower > 2 * body:
+            score += 12; reasons.append("長下影線")
+        inst = INST_MAP.get(r["code"])
+        if inst and inst[3] > 0:
+            score += min(15, inst[3] / 300)
+            reasons.append(f"法人買超{round(inst[3])}張")
+        if b[4] > b[1]:
+            score += 5; reasons.append("收紅K")
+        scored.append(slim(r, score=round(score), reasons=reasons[:5]))
+        time.sleep(0.02)
+    scored.sort(key=lambda r: -r["score"])
+    return {"date": date, "leftTitle": "破底反彈候選 Top 10",
+            "left": scored[:10], "rightTitle": None, "right": [],
+            "note": "評分：MA20負乖離幅度、RSI超賣、KD低檔金叉、量縮止穩／長下影線、法人買超；成交額1億以上、乖離小於-3%個股。法人資料為最近一批盤後數字。僅供參考，非投資建議，不保證反彈。"}
+
+
+def section_pullback(rows, date):
+    """高檔回檔警戒: overheated stocks with pullback risk."""
+    cands = [r for r in rows if is_common_stock(r["code"])
+             and (r["amountYi"] or 0) >= 1.5
+             and r["changePct"] is not None]
+    cands.sort(key=lambda r: -r["changePct"])
+    pool = {r["code"]: r for r in cands[:45]}
+    for code, vals in MARGIN_MAP.items():
+        r = next((x for x in rows if x["code"] == code), None)
+        if r and vals[1] > 800 and (r["amountYi"] or 0) >= 1.5:
+            pool[code] = r
+    prefetch_charts([r["code"] + (".TW" if r["market"] == "上市" else ".TWO")
+                     for r in pool.values()])
+    scored = []
+    for r in pool.values():
+        bars = _candidate_history(r)
+        if not bars:
+            continue
+        closes, ks, ds, hist, ma = indicators(bars)
+        i = len(bars) - 1
+        m20 = ma(20, i)
+        if not m20:
+            continue
+        dev = (closes[i] - m20) / m20 * 100
+        if dev < 5:
+            continue
+        rsi = rsi14(closes)
+        vols = [b[5] for b in bars]
+        avg_vol = sum(vols[-21:-1]) / 20 if len(vols) > 20 else 0
+        vol_ratio = vols[-1] / avg_vol if avg_vol else 0
+        score, reasons = 0.0, []
+        score += min(dev, 25) * 1.4
+        reasons.append(f"MA20乖離+{dev:.1f}%")
+        if rsi > 65:
+            score += min((rsi - 65) * 1.2, 25)
+            reasons.append(f"RSI過熱{rsi:.0f}")
+        if ks[-1] > 85:
+            score += 8; reasons.append("KD過熱")
+        if r["changePct"] > 0 and 0 < vol_ratio < 0.8:
+            score += 12; reasons.append("量價背離")
+        b = bars[-1]
+        body = abs(b[4] - b[1]); upper = b[2] - max(b[1], b[4])
+        if body > 0 and upper > 2 * body:
+            score += 12; reasons.append("長上影線")
+        margin = MARGIN_MAP.get(r["code"])
+        if margin and margin[1] > 0:
+            score += min(15, margin[1] / 300)
+            reasons.append(f"融資增{round(margin[1])}張")
+        inst = INST_MAP.get(r["code"])
+        if inst and inst[3] < 0:
+            score += min(15, abs(inst[3]) / 300)
+            reasons.append(f"法人賣超{round(abs(inst[3]))}張")
+        scored.append(slim(r, score=round(score), reasons=reasons[:5]))
+        time.sleep(0.02)
+    scored.sort(key=lambda r: -r["score"])
+    return {"date": date, "leftTitle": "高檔回檔警戒 Top 10",
+            "left": scored[:10], "rightTitle": None, "right": [],
+            "note": "評分：MA20正乖離幅度、RSI/KD過熱、量價背離、長上影線、融資大增、法人賣超；成交額1.5億以上、乖離大於+5%個股。融資與法人資料為最近一批盤後數字。僅供參考，非投資建議，不保證回檔。"}
+
+
+# -------------------------------------------------------------------- main
+def load_old():
+    try:
+        with open(DATA_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def main():
+    old = load_old()
+    now = datetime.now(TPE)
+    data = {
+        "generatedAt": now.isoformat(),
+        "watchlist": old.get("watchlist", []),
+        "sections": old.get("sections", {}),
+        "details": old.get("details", {}),
+    }
+
+    # Find latest trading day with TWSE data (walk back up to 7 days).
+    rows, date = [], None
+    for back in range(0, 8):
+        day = now - timedelta(days=back)
+        if day.weekday() >= 5:
+            continue
+        try:
+            d_iso, tw_rows = twse_daily(day.strftime("%Y%m%d"))
+        except Exception as e:
+            print("TWSE daily failed:", e, file=sys.stderr)
+            continue
+        if tw_rows:
+            date, rows = d_iso, tw_rows
+            date_compact = day.strftime("%Y%m%d")
+            break
+    if rows:
+        try:
+            tpex_date, otc_rows = tpex_daily(date)
+            if tpex_date == date:
+                rows += otc_rows
+            else:
+                print(f"TPEx date {tpex_date} != {date}, skipped",
+                      file=sys.stderr)
+        except Exception as e:
+            print("TPEx daily failed:", e, file=sys.stderr)
+        rows = enrich(rows)
+        by_code = {r["code"]: r for r in rows}
+        print(f"market rows {len(rows)} date {date}")
+
+        try:
+            data["sections"].update(section_volume_limit(rows, date))
+        except Exception as e:
+            print("volume/limit failed:", e, file=sys.stderr)
+        try:
+            idx_chart = yahoo_chart("^TWII", "5d", "1d")
+            closes = [b[4] for b in idx_chart["bars"]]
+            prev_index = closes[-2] if len(closes) >= 2 else None
+            data["sections"]["contribution"] = section_contribution(
+                rows, date, prev_index)
+        except Exception as e:
+            print("contribution failed:", e, file=sys.stderr)
+        try:
+            sec = section_institutional(by_code, date_compact)
+            if sec["left"] or sec["right"]:
+                sec["date"] = date
+                data["sections"]["inst"] = sec
+        except Exception as e:
+            print("institutional failed:", e, file=sys.stderr)
+        try:
+            sec = section_margin(by_code, date_compact)
+            if sec["left"] or sec["right"]:
+                sec["date"] = date
+                data["sections"]["margin"] = sec
+        except Exception as e:
+            print("margin failed:", e, file=sys.stderr)
+        try:
+            data["sections"]["ai"] = ai_strong(rows, date)
+        except Exception as e:
+            print("AI strong failed:", e, file=sys.stderr)
+        try:
+            data["sections"]["rebound"] = section_rebound(rows, date)
+        except Exception as e:
+            print("rebound failed:", e, file=sys.stderr)
+        try:
+            data["sections"]["pullback"] = section_pullback(rows, date)
+        except Exception as e:
+            print("pullback failed:", e, file=sys.stderr)
+    else:
+        by_code = {}
+        print("no market rows; keeping previous sections", file=sys.stderr)
+
+    # Watchlist quotes + history + intraday from Yahoo.
+    watch = []
+    inst_by_code = {}
+    sec = data["sections"].get("inst", {})
+    for side in ("left", "right"):
+        for r in sec.get(side, []):
+            inst_by_code[r["code"]] = r
+    for symbol, name, code, kind in WATCHLIST:
+        entry = next((w for w in data["watchlist"]
+                      if w.get("symbol") == symbol), None)
+        try:
+            chart = yahoo_chart(symbol, "6mo", "1d")
+            bars = chart["bars"]
+            last, prev = bars[-1], bars[-2]
+            entry = {
+                "symbol": symbol, "name": name, "code": code, "kind": kind,
+                "price": last[4], "open": last[1], "high": last[2],
+                "low": last[3], "prevClose": prev[4],
+                "change": round(last[4] - prev[4], 2),
+                "changePct": round((last[4] - prev[4]) / prev[4] * 100, 2),
+                "date": last[0],
+                "intraday": yahoo_intraday(symbol),
+                "bars": bars,
+                "foreignLots": (inst_by_code.get(code) or {}).get("foreignLots"),
+                "trustLots": (inst_by_code.get(code) or {}).get("trustLots"),
+            }
+        except Exception as e:
+            print(f"watchlist {symbol} failed:", e, file=sys.stderr)
+        if entry:
+            watch.append(entry)
+        time.sleep(0.02)
+    if watch:
+        data["watchlist"] = watch
+
+    # Detail history + news for every code shown in rankings/watchlist.
+    codes = {}
+    for sec in data["sections"].values():
+        for side in ("left", "right"):
+            for r in sec.get(side, []):
+                codes[r["code"]] = (r["name"], r["market"])
+    for w in data["watchlist"]:
+        if w["kind"] == "stock":
+            codes[w["code"]] = (w["name"],
+                                "上櫃" if w["symbol"].endswith(".TWO") else "上市")
+    details = {}
+    prefetch_charts([c + (".TWO" if m == "上櫃" else ".TW")
+                     for c, (n, m) in codes.items()], range_="6mo")
+    def _detail(item):
+        code, (name, market) = item
+        _out = None
+        old_d = data["details"].get(code, {})
+        sym = code + (".TWO" if market == "上櫃" else ".TW")
+        try:
+            chart = yahoo_chart(sym, "6mo", "1d")
+            bars = chart["bars"]
+            last, prev = bars[-1], bars[-2]
+            _out = {
+                "code": code, "name": name, "market": market,
+                "price": last[4], "open": last[1], "high": last[2],
+                "low": last[3], "prevClose": prev[4],
+                "change": round(last[4] - prev[4], 2),
+                "changePct": round((last[4] - prev[4]) / prev[4] * 100, 2),
+                "date": last[0], "bars": bars,
+                "news": yahoo_news(code, name) or old_d.get("news", []),
+            }
+        except Exception as e:
+            print(f"detail {code} failed:", e, file=sys.stderr)
+            if old_d:
+                _out = old_d
+        time.sleep(0.02)
+        return code, _out
+    from concurrent.futures import ThreadPoolExecutor as _TPE
+    with _TPE(max_workers=10) as _ex:
+        for _code, _d in _ex.map(_detail, sorted(codes.items())):
+            if _d:
+                details[_code] = _d
+    if details:
+        data["details"] = details
+
+    with open(DATA_PATH, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+    print("wrote", DATA_PATH,
+          "sections:", {k: v.get("date") for k, v in data["sections"].items()},
+          "watchlist:", len(data["watchlist"]),
+          "details:", len(data["details"]))
+
+
+if __name__ == "__main__":
+    main()
