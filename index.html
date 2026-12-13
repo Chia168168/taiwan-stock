@@ -37,6 +37,7 @@ tr.click{cursor:pointer}tr.click:hover{background:#262833}
 .back{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:999px;padding:8px 16px;cursor:pointer;font-size:15px}
 .range button{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:6px 14px;cursor:pointer;margin-left:6px}
 .range button.on{background:#2563eb;border-color:#2563eb;color:#fff}
+.matoggles{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 0}.matoggle{border:1px solid #4a4e5e;background:#23252f;color:#f0f2f5;border-radius:999px;padding:4px 14px;cursor:pointer;font-size:14px}.matoggle.off{opacity:.35;text-decoration:line-through}.matoggle i{display:inline-block;width:16px;height:3px;vertical-align:middle;margin-right:7px;border-radius:2px}
 .kinfo{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;min-height:34px;margin:8px 0 2px;font-size:15px;color:#d7dae2}.kinfo b{color:#fff;font-size:16px}
 canvas{width:100%;height:auto;display:block}
 .news a{color:var(--txt);text-decoration:none}.news a:hover{text-decoration:underline}
@@ -67,6 +68,8 @@ footer{color:var(--mut);font-size:13px;padding:20px;line-height:1.7}
 const TABS=[["ai","AI自動追蹤強勢股"],["rebound","破底反彈候選"],["pullback","高檔回檔警戒"],["volume","成交量/成交額"],
 ["limit","漲停/跌停"],["contribution","指數貢獻"],["inst","法人買賣超"],["margin","融資增減"]];
 let DATA=null, tab="ai", detailCode=null, rangeMonths=3;
+let maShow={5:true,20:true,60:true}, curBars=null;
+function toggleMA(n){maShow[n]=!maShow[n];document.querySelectorAll(".matoggle").forEach(b=>{const k=+b.dataset.ma;b.classList.toggle("off",!maShow[k]);});if(curBars)drawChart(curBars);}
 const $=s=>document.querySelector(s);
 const fmt=(v,d=2)=>v==null?"—":Number(v).toLocaleString("zh-TW",{minimumFractionDigits:0,maximumFractionDigits:d});
 const cls=v=>v>0?"up":v<0?"dn":"mut";
@@ -252,7 +255,7 @@ function drawChartBase(barsAll,hover){
     const top=Y(Math.max(b[1],b[4])),bot=Y(Math.min(b[1],b[4]));
     ctx.fillRect(x-bw/2,top,bw,Math.max(bot-top,3));
   });
-  [[5,"#4da3ff"],[20,"#ffc107"]].forEach(([n2,c])=>{
+  [[5,"#4da3ff"],[20,"#ffc107"],[60,"#e879f9"]].forEach(([n2,c])=>{if(!maShow[n2])return;
     ctx.strokeStyle=c;ctx.lineWidth=3;ctx.beginPath();let started=false;
     bars.forEach((b,i)=>{const v=ma(n2,base+i);if(v==null)return;
       if(!started){ctx.moveTo(X(i),Y(v));started=true;}else ctx.lineTo(X(i),Y(v));});
@@ -265,6 +268,9 @@ function drawChartBase(barsAll,hover){
   ctx.fillText(`▲${fmt(bars[ih][2])} ${bars[ih][0].slice(5).replace("-","/")}`,Math.min(X(ih),W-padR-230),Y(bars[ih][2])-14);
   ctx.fillStyle="#20c997";
   ctx.fillText(`▼${fmt(bars[il][3])} ${bars[il][0].slice(5).replace("-","/")}`,Math.min(X(il),W-padR-230),Y(bars[il][3])+38);
+  ctx.strokeStyle="#3a3d4a";ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(padL,volY-16);ctx.lineTo(W-padR,volY-16);ctx.stroke();
+  ctx.fillStyle="rgba(255,255,255,.03)";ctx.fillRect(padL,volY-10,W-padL-padR,volH+16);
+  ctx.fillStyle="#c9cdd6";ctx.font="bold 25px sans-serif";ctx.fillText("成交量",padL+4,volY+24);
   const vmax=Math.max(...bars.map(b=>b[5]))||1;
   bars.forEach((b,i)=>{
     ctx.fillStyle=b[4]>=b[1]?"#ff4d4f":"#20c997";
@@ -294,7 +300,7 @@ function drawChartBase(barsAll,hover){
     const chg=prev?(b[4]-prev)/prev*100:0;
     const m5=ma(5,base+hover),m20=ma(20,base+hover);
     const el=document.querySelector("#kInfo");
-    if(el)el.innerHTML=`<b>${b[0].replace(/-/g,"/")}</b><span>開 ${fmt(b[1])}</span><span>高 ${fmt(b[2])}</span><span>低 ${fmt(b[3])}</span><span>收 ${fmt(b[4])}</span><span class="${chg>=0?"up":"dn"}">漲跌 ${chg>0?"+":""}${fmt(chg)}%</span><span>量 ${fmt(b[5],0)}張</span><span style="color:#4da3ff">MA5 ${m5?fmt(m5):"—"}</span><span style="color:#ffc107">MA20 ${m20?fmt(m20):"—"}</span>`;
+    if(el)el.innerHTML=`<b>${b[0].replace(/-/g,"/")}</b><span>開 ${fmt(b[1])}</span><span>高 ${fmt(b[2])}</span><span>低 ${fmt(b[3])}</span><span>收 ${fmt(b[4])}</span><span class="${chg>=0?"up":"dn"}">漲跌 ${chg>0?"+":""}${fmt(chg)}%</span><span>量 ${fmt(b[5],0)}張</span><span style="color:#4da3ff">MA5 ${m5?fmt(m5):"—"}</span><span style="color:#ffc107">MA20 ${m20?fmt(m20):"—"}</span><span style="color:#e879f9">MA60 ${ma(60,base+hover)?fmt(ma(60,base+hover)):"—"}</span>`;
   }
 }
 function drawChart(barsAll){
@@ -341,6 +347,11 @@ function openDetail(code){
        <span class="range">${[1,3,6].map(m=>`<button class="${rangeMonths===m?"on":""}" onclick="setRange(${m})">${m}個月</button>`).join("")}</span></div>
      <div class="small">開${fmt(d.open)} 高${fmt(d.high)} 低${fmt(d.low)} 收${fmt(d.price)}
       　<span style="color:var(--blue)">5MA ${fmt(m5)}</span>　<span style="color:var(--yel)">20MA ${fmt(m20)}</span></div>
+     <div class="matoggles">
+       <button class="matoggle" data-ma="5" onclick="toggleMA(5)"><i style="background:#4da3ff"></i>MA5</button>
+       <button class="matoggle" data-ma="20" onclick="toggleMA(20)"><i style="background:#ffc107"></i>MA20</button>
+       <button class="matoggle" data-ma="60" onclick="toggleMA(60)"><i style="background:#e879f9"></i>MA60 季線</button>
+     </div>
      <div class="kinfo" id="kInfo"></div>
      <canvas id="kchart"></canvas>
      <div class="note">壓力／支撐區依波段高低點群聚（±ATR）計算，隨顯示區間重算，僅供參考。</div>
@@ -362,7 +373,7 @@ function openDetail(code){
        :`<div class="small">暫無相關新聞</div>`}
    </div>`;
   window.scrollTo(0,0);
-  drawChart(bars);
+  curBars=bars;drawChart(bars);
 }
 function setRange(m){rangeMonths=m;openDetail(detailCode);}
 fetch("data.json").then(r=>r.json()).then(d=>{
