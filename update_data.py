@@ -1200,6 +1200,14 @@ def main():
         if w["kind"] == "stock":
             codes[w["code"]] = (w["name"],
                                 "上櫃" if w["symbol"].endswith(".TWO") else "上市")
+    # Gooaye Taiwan cards also open the detail page.
+    try:
+        with open(GOOAYE_PATH, encoding="utf-8") as _gf:
+            for c in json.load(_gf).get("cards", []):
+                if c.get("market") == "TW":
+                    codes.setdefault(c["symbol"], (c["name"], ""))
+    except Exception as e:
+        print("gooaye detail codes skipped:", e, file=sys.stderr)
     details = {}
     prefetch_charts([c + (".TWO" if m == "上櫃" else ".TW")
                      for c, (n, m) in codes.items()], range_="6mo")
@@ -1209,7 +1217,16 @@ def main():
         old_d = data["details"].get(code, {})
         sym = code + (".TWO" if market == "上櫃" else ".TW")
         try:
-            chart = yahoo_chart(sym, "6mo", "1d")
+            try:
+                chart = yahoo_chart(sym, "6mo", "1d")
+            except Exception:
+                if market:
+                    raise
+                sym = code + ".TWO"
+                market = "上櫃"
+                chart = yahoo_chart(sym, "6mo", "1d")
+            if not market:
+                market = "上市"
             bars = chart["bars"]
             last, prev = bars[-1], bars[-2]
             _out = {
