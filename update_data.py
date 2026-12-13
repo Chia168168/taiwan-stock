@@ -308,15 +308,20 @@ def section_institutional(rows_by_code, date_compact):
                     if v is not None:
                         return v / 1000
                 return 0
-            foreign = g("ForeignInvestorsIncludeMainlandAreaInvestors-Difference",
+            # TPEx spells the foreign key with a space:
+            # "ForeignInvestorsInclude MainlandAreaInvestors-Difference".
+            # The spaceless spelling never matches and silently zeroes
+            # foreign for every OTC stock. Include foreign dealers so
+            # 外資+投信+自營 matches TotalDifference.
+            foreign = g("ForeignInvestorsInclude MainlandAreaInvestors-Difference",
+                        "ForeignInvestorsIncludeMainlandAreaInvestors-Difference",
                         "ForeignInvestors-Difference")
+            foreign += g("ForeignDealers-Difference")
             trust = g("SecuritiesInvestmentTrustCompanies-Difference")
             dealer = g("Dealers-Difference")
-            # TPEx TotalDifference sometimes disagrees with its own
-            # foreign/trust/dealer split; prefer the split sum so the
-            # displayed 合計 always equals 外+投+自.
             split_total = foreign + trust + dealer
-            total = split_total if split_total != 0 else g("TotalDifference")
+            td = g("TotalDifference")
+            total = td if td != 0 else split_total
             inst[code] = (foreign, trust, dealer, total)
     except Exception as e:
         print("TPEx institutional failed:", e, file=sys.stderr)
@@ -326,8 +331,13 @@ def section_institutional(rows_by_code, date_compact):
         r = rows_by_code.get(code)
         if not r or not is_common_stock(code):
             continue
-        merged.append(slim(r, foreignLots=round(f), trustLots=round(t),
-                           dealerLots=round(dl), instTotalLots=round(total)))
+        fl, tl, dll, tot = round(f), round(t), round(dl), round(total)
+        # Rounding each figure separately can leave the displayed
+        # total 1-2 lots off the displayed split sum; snap it.
+        if abs(tot - (fl + tl + dll)) <= 2:
+            tot = fl + tl + dll
+        merged.append(slim(r, foreignLots=fl, trustLots=tl,
+                           dealerLots=dll, instTotalLots=tot))
     buy = sorted(merged, key=lambda r: -r["instTotalLots"])[:10]
     sell = sorted(merged, key=lambda r: r["instTotalLots"])[:10]
     return {"date": None, "leftTitle": "三大法人買超前 10", "left": buy,
