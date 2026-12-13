@@ -22,6 +22,7 @@ from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_PATH = os.path.join(HERE, "data.json")
+GOOAYE_PATH = os.path.join(HERE, "gooaye.json")
 TPE = timezone(timedelta(hours=8))
 UA = {"User-Agent": "Mozilla/5.0 (compatible; taiwan-stock-site/1.0)"}
 
@@ -170,6 +171,16 @@ def enrich(rows):
             prev = r["close"] - r["change"]
         r["prevClose"] = prev
         r["changePct"] = (r["change"] / prev * 100) if prev else None
+        # Exact limit determination (official rule): close equals the
+        # day's limit price = reference price +/-10% rounded to tick
+        # (down for limit-up, up for limit-down). prevClose here is
+        # close-change, i.e. the reference price incl. ex-div days.
+        # Never inferred from changePct proximity.
+        r["isLimitUp"] = r["isLimitDown"] = False
+        if prev:
+            up, dn = limit_prices(prev)
+            r["isLimitUp"] = abs(r["close"] - up) < 0.011
+            r["isLimitDown"] = abs(r["close"] - dn) < 0.011
     return rows
 
 
@@ -182,7 +193,7 @@ def top(rows, key, n=10, reverse=True):
 def slim(r, **extra):
     out = {k: r.get(k) for k in
            ("code", "name", "market", "close", "changePct", "volumeLots",
-            "amountYi")}
+            "amountYi", "isLimitUp", "isLimitDown")}
     if out.get("changePct") is not None:
         out["changePct"] = round(out["changePct"], 2)
     if out.get("volumeLots") is not None:
@@ -199,13 +210,10 @@ def section_volume_limit(rows, date):
     amt = [slim(r) for r in top(stocks, "amountYi")]
     ups, dns = [], []
     for r in stocks:
-        if not r["prevClose"]:
-            continue
-        up, dn = limit_prices(r["prevClose"])
-        if abs(r["close"] - up) < 0.011:
+        if r.get("isLimitUp"):
             tag = "一字漲停" if r["open"] == r["high"] == r["low"] == r["close"] else None
             ups.append(slim(r, tag=tag))
-        elif abs(r["close"] - dn) < 0.011:
+        elif r.get("isLimitDown"):
             tag = "一字跌停" if r["open"] == r["high"] == r["low"] == r["close"] else None
             dns.append(slim(r, tag=tag))
     ups.sort(key=lambda r: -(r["amountYi"] or 0))
@@ -695,6 +703,369 @@ def section_pullback(rows, date):
             "note": "評分：MA20正乖離幅度、RSI/KD過熱、量價背離、長上影線、融資大增、法人賣超；成交額1.5億以上、乖離大於+5%個股。融資與法人資料為最近一批盤後數字。僅供參考，非投資建議，不保證回檔。"}
 
 
+def refresh_gooaye():
+    """Refresh prices in gooaye.json (Gooaye podcast tracking).
+
+    Mentions/episodes are content curated by Muse (listening to new
+    episodes); this only updates price/change/sincePercent from Yahoo.
+    A failed fetch keeps the card's previous values.
+    """
+    try:
+        with open(GOOAYE_PATH, encoding="utf-8") as f:
+            goo = json.load(f)
+    except Exception:
+        print("gooaye.json missing; skipped", file=sys.stderr)
+        return
+    eps = goo.get("episodes") or []
+    latest_pub = None
+    if eps:
+        try:
+            latest_pub = datetime.strptime(
+                max(e["publishedDate"] for e in eps), "%Y-%m-%d").date()
+        except Exception:
+            latest_pub = None
+    ok = 0
+    for card in goo.get("cards", []):
+        sym = card.get("symbol", "")
+        if card.get("market") == "TW":
+            candidates = [sym + ".TW", sym + ".TWO"]
+        elif sym == "BRK":
+            candidates = ["BRK-B"]
+        else:
+            candidates = [sym.replace(".", "-")]
+        chart = None
+        for cand in candidates:
+            try:
+                c = yahoo_chart(cand, "5d", "1d")
+                if c and len(c.get("bars") or []) >= 2:
+                    chart = c
+                    break
+            except Exception:
+                continue
+        if chart:
+            bars = chart["bars"]
+            last, prev = bars[-1], bars[-2]
+            card["price"] = last[4]
+            card["change"] = round(last[4] - prev[4], 2)
+            card["changePercent"] = round(
+                (last[4] - prev[4]) / prev[4] * 100, 2) if prev[4] else None
+            card["asOfDate"] = last[0]
+            for m in card.get("mentions", []):
+                mc = m.get("mentionClose")
+                if mc:
+                    m["sincePercent"] = round(
+                        (last[4] - mc) / mc * 100, 2)
+            ok += 1
+        if latest_pub:
+            card["isThisWeek"] = any(
+                (latest_pub - datetime.strptime(
+                    m["publishedDate"], "%Y-%m-%d").date()).days <= 6
+                for m in card.get("mentions", [])
+                if m.get("publishedDate"))
+        time.sleep(0.02)
+    if ok:
+        goo["generatedAt"] = datetime.now(TPE).isoformat()
+        with open(GOOAYE_PATH, "w", encoding="utf-8") as f:
+            json.dump(goo, f, ensure_ascii=False, separators=(",", ":"))
+    print(f"gooaye prices refreshed {ok}/{len(goo.get('cards', []))}")
+
+
+# ------------------------------------------------- cost lines + event marks
+def _twse_inst_day(date_compact):
+    """{code: (foreign, trust, dealer)} net lots for one day (TWSE T86)."""
+    url = ("https://www.twse.com.tw/fund/T86?response=json"
+           f"&date={date_compact}&selectType=ALLBUT0999")
+    d = fetch_json(url)
+    out = {}
+    if d.get("stat") != "OK":
+        return out
+    idx = {f: i for i, f in enumerate(d.get("fields", []))}
+
+    def col(r, names):
+        for n in names:
+            if n in idx:
+                v = num(r[idx[n]])
+                if v is not None:
+                    return v / 1000
+        return 0
+    for r in d.get("data", []):
+        out[str(r[0]).strip()] = (
+            col(r, ["外陸資買賣超股數(不含外資自營商)", "外資買賣超股數"]),
+            col(r, ["投信買賣超股數"]),
+            col(r, ["自營商買賣超股數"]))
+    return out
+
+
+def _twse_margin_day(date_compact):
+    """{code: margin balance lots} for one day (TWSE MI_MARGN)."""
+    url = ("https://www.twse.com.tw/exchangeReport/MI_MARGN?response=json"
+           f"&date={date_compact}&selectType=ALL")
+    d = fetch_json(url)
+    out = {}
+    if d.get("stat") != "OK":
+        return out
+    for table in d.get("tables", []):
+        fields = table.get("fields") or []
+        if "代號" not in fields:
+            continue
+        idx = {f: i for i, f in enumerate(fields)}
+        today_idx = [i for i, f in enumerate(fields) if f == "今日餘額"]
+        if not today_idx:
+            continue
+        for r in table.get("data", []):
+            bal = num(r[today_idx[0]])
+            if bal is not None:
+                out[str(r[idx["代號"]]).strip()] = bal
+    return out
+
+
+def _roc_slash(iso):
+    y, m, dd = iso.split("-")
+    return f"{int(y) - 1911}/{m}/{dd}"
+
+
+def _tpex_inst_day(iso):
+    """{code: (foreign, trust, dealer)} net lots for one day (TPEx)."""
+    url = ("https://www.tpex.org.tw/web/stock/3insti/daily_trade/"
+           "3itrade_hedge_result.php?l=zh-tw&o=json&se=EW&t=D&d="
+           + _roc_slash(iso))
+    d = fetch_json(url)
+    out = {}
+    for table in d.get("tables", []):
+        for r in table.get("data", []):
+            if len(r) < 24:
+                continue
+            # net columns: 外資合計=10, 投信=13, 自營合計=22 (shares)
+            out[str(r[0]).strip()] = tuple(
+                (num(r[i]) or 0) / 1000 for i in (10, 13, 22))
+    return out
+
+
+def _tpex_margin_day(iso):
+    """{code: margin balance lots} for one day (TPEx)."""
+    url = ("https://www.tpex.org.tw/web/stock/margin_trading/margin_balance/"
+           "margin_bal_result.php?l=zh-tw&o=json&d=" + _roc_slash(iso))
+    d = fetch_json(url)
+    out = {}
+    for table in d.get("tables", []):
+        fields = table.get("fields") or []
+        if "資餘額" not in fields:
+            continue
+        bi = fields.index("資餘額")
+        for r in table.get("data", []):
+            bal = num(r[bi])
+            if bal is not None:
+                out[str(r[0]).strip()] = bal
+    return out
+
+
+def fetch_cost_days(dates):
+    """Batch-fetch institutional net + margin balance for many dates.
+
+    One all-market request per source per date (covers every detail
+    stock at once). Returns {iso: {code: (foreign, trust, dealer, bal)}}.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(iso):
+        dc = iso.replace("-", "")
+        merged = {}
+        for fn, arg in ((_twse_inst_day, dc), (_tpex_inst_day, iso)):
+            try:
+                for code, v in fn(arg).items():
+                    merged.setdefault(code, [0, 0, 0, None])[:3] = v
+            except Exception as e:
+                print(f"cost inst {iso} {fn.__name__} failed:", e,
+                      file=sys.stderr)
+        for fn, arg in ((_twse_margin_day, dc), (_tpex_margin_day, iso)):
+            try:
+                for code, bal in fn(arg).items():
+                    merged.setdefault(code, [0, 0, 0, None])[3] = bal
+            except Exception as e:
+                print(f"cost margin {iso} {fn.__name__} failed:", e,
+                      file=sys.stderr)
+        return iso, merged
+
+    out = {}
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        for iso, merged in ex.map(one, dates):
+            if merged:
+                out[iso] = merged
+    return out
+
+
+def _roll_cost(state, net, close):
+    """Rolling average-cost estimate. state=[pos_lots, cost|None]."""
+    pos, cost = state
+    if net > 0:
+        cost = close if not pos or cost is None else \
+            (cost * pos + close * net) / (pos + net)
+        pos += net
+    elif net < 0:
+        # position proxy exhausted: keep last cost (line stays visible)
+        # until new buying resets it at that day's close
+        pos = max(0.0, pos + net)
+    return [pos, cost]
+
+
+def enrich_cost_lines(details, old_details):
+    """Add estimated cost-line series to each detail (aligned to bars).
+
+    Approximation, labelled 估算 in the UI: over the chart window,
+    each actor's position proxy accumulates daily net buying lots;
+    buys add at that day's close, sells reduce the position, and the
+    last cost is kept when the proxy position reaches zero. 主力 = 外資+投信
+    +自營 combined. 融資 uses margin-balance changes the same way,
+    seeded with the first day's balance at that day's close.
+    Incremental: stocks with a saved state only fetch new dates.
+    """
+    plans = {}   # code -> (start_index_in_bars, state, old_series_by_date)
+    need_dates = set()
+    for code, d in details.items():
+        bars = d.get("bars") or []
+        if len(bars) < 20:
+            continue
+        old = old_details.get(code, {})
+        old_cost, old_state, old_bars = (old.get("cost"), old.get("costState"),
+                                        old.get("bars") or [])
+        if old_cost and old_state and old_bars:
+            by_date = {b[0]: {k: (old_cost.get(k) or [None] * len(old_bars))[i]
+                              for k in ("main", "foreign", "trust", "margin")}
+                       for i, b in enumerate(old_bars)}
+            new_idx = [i for i, b in enumerate(bars) if b[0] not in by_date]
+            # only incremental when new bars are a suffix
+            if not new_idx or new_idx == list(range(new_idx[0], len(bars))):
+                plans[code] = (new_idx[0] if new_idx else len(bars),
+                               {k: list(v) for k, v in old_state.items()},
+                               by_date)
+                need_dates.update(bars[i][0] for i in new_idx)
+                continue
+        plans[code] = (0, {"main": [0, None], "foreign": [0, None],
+                           "trust": [0, None], "margin": [0, None, None]}, {})
+        need_dates.update(b[0] for b in bars)
+    if not plans:
+        return
+    days = fetch_cost_days(sorted(need_dates)) if need_dates else {}
+    print(f"cost lines: {len(plans)} stocks, fetched {len(days)}/"
+          f"{len(need_dates)} dates")
+    for code, (start, state, by_date) in plans.items():
+        d = details[code]
+        bars = d["bars"]
+        series = {k: [] for k in ("main", "foreign", "trust", "margin")}
+        for i, b in enumerate(bars):
+            if i < start:
+                prev = by_date.get(b[0], {})
+                for k in series:
+                    series[k].append(prev.get(k))
+                continue
+            rec = (days.get(b[0]) or {}).get(code)
+            close = b[4]
+            if rec is not None:
+                f, t, dl, bal = rec
+                state["foreign"] = _roll_cost(state["foreign"], f, close)
+                state["trust"] = _roll_cost(state["trust"], t, close)
+                state["main"] = _roll_cost(state["main"], f + t + dl, close)
+                ms = state["margin"]
+                if bal is not None:
+                    if ms[2] is None:
+                        ms = [bal, close if bal > 0 else None, bal]
+                    else:
+                        ms = _roll_cost(ms[:2], bal - ms[2], close) + [bal]
+                    state["margin"] = ms
+            for k in series:
+                c = state[k][1]
+                series[k].append(round(c, 2) if c else None)
+        if any(v is not None for v in series["main"]):
+            d["cost"] = series
+            d["costState"] = state
+
+
+def fetch_events():
+    """{code: [{date, type, label}]} from official sources.
+
+    exdiv: TWSE TWT48U_ALL + TPEx ex-rights/dividend forecast (upcoming).
+    disposition: TWSE punish + TPEx disposal (current periods).
+    conf: 法人說明會 announcements filtered from daily 重大訊息
+    (t187ap04_L / mopsfin_t187ap04_O); only the latest day is
+    published, so history accumulates across runs via merge.
+    Monthly-revenue / quarterly-report announcement dates have no
+    reliable free per-company bulk source; not fabricated.
+    """
+    events = {}
+
+    def add(code, date, typ, label):
+        if code and date:
+            events.setdefault(code, []).append(
+                {"date": date, "type": typ, "label": label})
+
+    try:
+        for r in fetch_json(
+                "https://openapi.twse.com.tw/v1/exchangeReport/TWT48U_ALL"):
+            add(str(r.get("Code", "")).strip(), roc_to_iso(r.get("Date", "")),
+                "exdiv", f"除權息（{r.get('Exdividend', '')}）")
+    except Exception as e:
+        print("events TWSE exdiv failed:", e, file=sys.stderr)
+    try:
+        for r in fetch_json(
+                "https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost"):
+            add(str(r.get("SecuritiesCompanyCode", "")).strip(),
+                roc_to_iso(r.get("ExRrightsExDividendDate", "")),
+                "exdiv", f"除權息（{r.get('ExRrightsExDividend', '')}）")
+    except Exception as e:
+        print("events TPEx exdiv failed:", e, file=sys.stderr)
+    try:
+        for r in fetch_json(
+                "https://openapi.twse.com.tw/v1/announcement/punish"):
+            period = str(r.get("DispositionPeriod", ""))
+            start = roc_to_iso(period.split("～")[0].split("~")[0])
+            add(str(r.get("Code", "")).strip(), start, "disposition",
+                f"處置區間 {period}")
+    except Exception as e:
+        print("events TWSE punish failed:", e, file=sys.stderr)
+    try:
+        for r in fetch_json(
+                "https://www.tpex.org.tw/openapi/v1/tpex_disposal_information"):
+            period = str(r.get("DispositionPeriod", ""))
+            start = roc_to_iso(period.split("~")[0].split("～")[0])
+            add(str(r.get("SecuritiesCompanyCode", "")).strip(), start,
+                "disposition", f"處置區間 {period}")
+    except Exception as e:
+        print("events TPEx disposal failed:", e, file=sys.stderr)
+    for url, code_key, subj_key in (
+            ("https://openapi.twse.com.tw/v1/opendata/t187ap04_L",
+             "公司代號", "主旨 "),
+            ("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap04_O",
+             "SecuritiesCompanyCode", "主旨")):
+        try:
+            for r in fetch_json(url):
+                subj = str(r.get(subj_key, ""))
+                if "法人說明會" in subj or "法說會" in subj:
+                    add(str(r.get(code_key, "")).strip(),
+                        roc_to_iso(r.get("發言日期", "")), "conf",
+                        "法說會公告")
+        except Exception as e:
+            print("events conf failed:", url, e, file=sys.stderr)
+    return events
+
+
+def enrich_events(details, old_details):
+    """Merge freshly fetched events with previously accumulated ones."""
+    fresh = fetch_events()
+    cutoff = (datetime.now(TPE) - timedelta(days=220)).strftime("%Y-%m-%d")
+    n = 0
+    for code, d in details.items():
+        merged = {}
+        for ev in (old_details.get(code, {}).get("events") or []) + \
+                fresh.get(code, []):
+            if ev.get("date", "") >= cutoff:
+                merged[(ev["date"], ev["type"])] = ev
+        if merged:
+            d["events"] = sorted(merged.values(), key=lambda e: e["date"])
+            n += len(d["events"])
+    print(f"events: {n} markers across details "
+          f"(fresh codes {len(fresh)})")
+
+
 # -------------------------------------------------------------------- main
 def load_old():
     try:
@@ -863,6 +1234,20 @@ def main():
                 details[_code] = _d
     if details:
         data["details"] = details
+
+    if details:
+        try:
+            enrich_cost_lines(details, old.get("details", {}))
+        except Exception as e:
+            print("cost lines failed:", e, file=sys.stderr)
+        try:
+            enrich_events(details, old.get("details", {}))
+        except Exception as e:
+            print("events failed:", e, file=sys.stderr)
+    try:
+        refresh_gooaye()
+    except Exception as e:
+        print("gooaye refresh failed:", e, file=sys.stderr)
 
     with open(DATA_PATH, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, separators=(",", ":"))

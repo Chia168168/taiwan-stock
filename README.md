@@ -47,3 +47,34 @@ python3 update_data.py
 - 排行與 AI 強勢股評分僅供參考，非投資建議。
 - Yahoo Finance 或證交所／櫃買中心任一來源暫時失敗時，該區塊保留舊資料與原日期，
   不會用假數字補。
+
+## 股癌追蹤頁（gooaye.json）
+
+網站最上面有「台股分析｜股癌追蹤」切換，股癌頁也可直接分享
+`https://leolaimuse.github.io/taiwan-stock-tracker/#gooaye`。
+
+`gooaye.json` 結構：
+
+- `episodes`：每集 `{epNumber, title, publishedDate, mentionCount, summary, sourceUrl}`，最新在前。
+- `cards`：一檔一張卡 `{symbol, name, market(TW/US), currency, price, change,
+  changePercent, asOfDate, isThisWeek, latestStance, mentions}`；
+  `latestStance` 與每筆 mention 的 `stance` 為
+  `bullish`（看多）/`bearish`（看空）/`neutral`（中立）/`mentioned`（僅提及）。
+- `mentions`：`{epNumber, publishedDate, stance, context, mentionClose,
+  mentionCloseDate, sincePercent}`，最新提到在前。
+
+更新分工：
+
+- **新集數內容**（提到哪些股票、態度、脈絡、集數摘要）由 Muse 排程在股癌
+  出新集數後，實際聽節目內容、轉逐字稿、萃取分析，再上傳新的 `gooaye.json`
+  到這個倉庫；GitHub Actions 本身不會聽節目。
+- **股價**由既有 GitHub Actions 排程（平日 14:10、15:30、21:30 台北時間）
+  跑 `update_data.py` 時一併從 Yahoo 更新 `gooaye.json` 的價格、漲跌與
+  提到後漲跌幅（`sincePercent`），抓不到的個股保留舊值。
+
+## K線指標設定與漲跌停標記
+
+- 明細頁「指標設定」面板可打勾開關：MA5/20/60、EMA5/20/60、主力/外資/投信/融資成本（估算）、布林軌道（20,2σ），以及事件標記（月營收公告、季財報公告、除權息、法說會、處置區間）。預設全開，設定記在訪客裝置（localStorage）。
+- 成本線為估算：近6個月法人淨買超以當日收盤加權平均、賣超減倉（主力＝外資＋投信＋自營）；融資成本以融資餘額增減同法估算。非實際持倉成本。資料來自證交所 T86／融資餘額與櫃買三大法人／融資餘額歷史，首次執行回補約126個交易日（數分鐘），之後只抓新日期增量更新。
+- 事件標記畫在K線圖上方標記列，不擋K線；滑到該日資訊列會顯示事件名稱。來源：證交所／櫃買除權息預告、處置公告、重大訊息中的法說會公告（每日累積）。月營收／季財報公告日無可靠免費批量來源，標示建置中、暫無標記，不編造日期。
+- 漲停紅底白字／跌停綠底白字套用到所有排行分頁，判定為精確官方規則：收盤價等於當日漲跌停價（參考價±10%依升降單位取整），不用漲幅門檻猜測；接近漲停但未達漲停價不標記。
