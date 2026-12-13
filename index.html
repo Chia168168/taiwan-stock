@@ -144,6 +144,25 @@ function spark(points,color){
     <line x1="0" y1="${ay}" x2="${w}" y2="${ay}" stroke="#ffc107" stroke-width="1" opacity=".7"/>
     <polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2"/></svg>`;
 }
+function closeSpark(bars){
+  const b60=(bars||[]).slice(-60);
+  if(b60.length<2)return `<div class="small">尚無走勢資料</div>`;
+  const closes=b60.map(b=>b[4]);
+  const {ma}=indicators(bars||[]);
+  const base=(bars||[]).length-b60.length;
+  const ma20=b60.map((b,j)=>ma(20,base+j));
+  const vals=closes.concat(ma20.filter(v=>v!=null));
+  const w=320,h=64,lo=Math.min(...vals),hi=Math.max(...vals),rg=(hi-lo)||1;
+  const X=j=>(j/(b60.length-1)*w).toFixed(1),Y=v=>(h-4-(v-lo)/rg*(h-8)).toFixed(1);
+  const line=closes.map((v,j)=>`${X(j)},${Y(v)}`).join(" ");
+  const maLine=ma20.map((v,j)=>v==null?null:`${X(j)},${Y(v)}`).filter(Boolean).join(" ");
+  const chg60=(closes[closes.length-1]-closes[0])/closes[0]*100;
+  const col=chg60>=0?"var(--red)":"var(--green)";
+  return `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:64px">
+    <polyline points="${maLine}" fill="none" stroke="#ffc107" stroke-width="1.2" opacity=".75"/>
+    <polyline points="${line}" fill="none" stroke="${col}" stroke-width="2"/></svg>
+    <div class="small">近60日收盤 <span class="${cls(chg60)}">${chg60>0?"+":""}${fmt(chg60,1)}%</span>　黃線為MA20</div>`;
+}
 function watchCard(w,removable){
   const bars=w.bars||[],{closes,ks,ds,hist,ma}=indicators(bars);
   const i=bars.length-1,m20=ma(20,i),m5=ma(5,i);
@@ -163,7 +182,7 @@ function watchCard(w,removable){
     <div class="price ${cls(w.changePct)}">${fmt(w.price)}</div>
     <div class="${cls(w.changePct)}">${arrow(w.changePct)} ${w.change>0?"+":""}${fmt(w.change)} (${w.changePct>0?"+":""}${fmt(w.changePct)}%)</div>
     <div class="small">${esc((w.date||"").slice(5).replace("-","/"))} 開 ${fmt(w.open)}　高 ${fmt(w.high)}　低 ${fmt(w.low)}</div>
-    ${spark(w.intraday,c)}
+    ${closeSpark(bars)}
     <div class="tags"><span class="tag ${bias.includes("偏多")?"bull":bias.includes("偏空")?"bear":""}">${bias}</span>
     ${sig?`<span class="tag">${sig[0]} ${sig[1]}</span>`:""}</div>
     <div class="boxes">

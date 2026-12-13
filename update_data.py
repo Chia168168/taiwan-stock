@@ -1224,7 +1224,9 @@ def main():
                 "change": round(last[4] - prev[4], 2),
                 "changePct": round((last[4] - prev[4]) / prev[4] * 100, 2),
                 "date": last[0],
-                "intraday": yahoo_intraday(symbol),
+                # Card chart now shows the 60-day close line from bars;
+                # intraday series no longer fetched.
+                "intraday": [],
                 "bars": bars,
                 "foreignLots": (inst_by_code.get(code) or {}).get("foreignLots"),
                 "trustLots": (inst_by_code.get(code) or {}).get("trustLots"),
