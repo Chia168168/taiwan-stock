@@ -733,10 +733,13 @@ def refresh_gooaye():
             candidates = ["BRK-B"]
         else:
             candidates = [sym.replace(".", "-")]
+        # US cards carry ~6 months of daily bars for the K-line detail
+        # view; TW cards use the detail data in data.json instead.
+        range_ = "6mo" if card.get("market") == "US" else "5d"
         chart = None
         for cand in candidates:
             try:
-                c = yahoo_chart(cand, "5d", "1d")
+                c = yahoo_chart(cand, range_, "1d")
                 if c and len(c.get("bars") or []) >= 2:
                     chart = c
                     break
@@ -744,6 +747,8 @@ def refresh_gooaye():
                 continue
         if chart:
             bars = chart["bars"]
+            if card.get("market") == "US":
+                card["bars"] = bars[-126:]
             last, prev = bars[-1], bars[-2]
             card["price"] = last[4]
             card["change"] = round(last[4] - prev[4], 2)

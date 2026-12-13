@@ -70,7 +70,10 @@ python3 update_data.py
   到這個倉庫；GitHub Actions 本身不會聽節目。
 - **股價**由既有 GitHub Actions 排程（平日 14:10、15:30、21:30 台北時間）
   跑 `update_data.py` 時一併從 Yahoo 更新 `gooaye.json` 的價格、漲跌與
-  提到後漲跌幅（`sincePercent`），抓不到的個股保留舊值。
+  提到後漲跌幅（`sincePercent`），抓不到的個股保留舊值。美股卡另存
+  `bars`（近126個交易日日K，BRK 對應 BRK-B），點卡片開 K 線明細
+  （MA5/20/60、布林、壓力/支撐、十字線資訊列、1/3/6個月）＋提及紀錄；
+  台股卡開既有台股明細。
 
 ## K線指標設定與漲跌停標記
 

@@ -210,7 +210,7 @@ const EXTRAS={
   pullback:[r=>`<span class="score">${fmt(r.score,0)}分</span>`,null],
 };
 function render(){
-  gooDetail=null;
+  gooDetail=null;gooUsSymbol=null;
   $("#segTw").className=page==="tw"?"on":"";
   $("#segGoo").className=page==="gooaye"?"on":"";
   $("#tabs").style.display=page==="tw"?"flex":"none";
@@ -368,7 +368,7 @@ function drawChartBase(barsAll,hover){
     if(el){
       const cv2=k=>cost[k]?cost[k][base+hover]:null;
       const dayEv=evs.filter(ev=>ev.date===b[0]);
-      el.innerHTML=`<b>${b[0].replace(/-/g,"/")}</b><span>開 ${fmt(b[1])}</span><span>高 ${fmt(b[2])}</span><span>低 ${fmt(b[3])}</span><span>收 ${fmt(b[4])}</span><span class="${chg>=0?"up":"dn"}">漲跌 ${chg>0?"+":""}${fmt(chg)}%</span><span>量 ${fmt(b[5],0)}張</span>`
+      el.innerHTML=`<b>${b[0].replace(/-/g,"/")}</b><span>開 ${fmt(b[1])}</span><span>高 ${fmt(b[2])}</span><span>低 ${fmt(b[3])}</span><span>收 ${fmt(b[4])}</span><span class="${chg>=0?"up":"dn"}">漲跌 ${chg>0?"+":""}${fmt(chg)}%</span><span>量 ${fmt(b[5],0)}${curDetail&&curDetail.market==="US"?"股":"張"}</span>`
       +(indShow.ma5?`<span style="color:#4da3ff">MA5 ${m5?fmt(m5):"—"}</span>`:"")
       +(indShow.ma20?`<span style="color:#ffc107">MA20 ${m20?fmt(m20):"—"}</span>`:"")
       +(indShow.ma60?`<span style="color:#e879f9">MA60 ${ma(60,base+hover)?fmt(ma(60,base+hover)):"—"}</span>`:"")
@@ -466,10 +466,10 @@ function openDetail(code){
   window.scrollTo(0,0);
   curBars=bars;curDetail=d;drawChart(bars);
 }
-function setRange(m){rangeMonths=m;openDetail(detailCode);}
+function setRange(m){rangeMonths=m;if(gooUsSymbol)openGooaye(gooUsSymbol);else openDetail(detailCode);}
 const STANCE={bullish:["看多","st-bull"],bearish:["看空","st-bear"],neutral:["中立","st-neu"],mentioned:["僅提及","st-men"]};
 const GFILTERS=[["week","本週新提到"],["all","持續追蹤"],["tw","台股"],["us","美股"]];
-let page=location.hash==="#gooaye"?"gooaye":"tw", GOO=null, gFilter="week", gooDetail=null;
+let page=location.hash==="#gooaye"?"gooaye":"tw", GOO=null, gFilter="week", gooDetail=null, gooUsSymbol=null;
 function setPage(p){
   page=p; detailCode=null;
   const h=p==="gooaye"?"#gooaye":"";
@@ -490,7 +490,7 @@ function gooCard(c){
     <div style="line-height:1.6">${esc(latest.context||"")}</div>
     <div class="small" style="margin-top:8px">最近提到：EP${latest.epNumber}（${esc(latest.publishedDate||"")}）・提到時收盤 ${fmt(latest.mentionClose)}（${esc(latest.mentionCloseDate||"")}）</div>
     <div class="row small"><span>最近提到後 ${pctTxt(latest.sincePercent)}</span><span>首次提到後 ${pctTxt(first.sincePercent)}</span></div>
-    <div class="small" style="text-align:right">點看提及紀錄 &gt;</div>
+    <div class="small" style="text-align:right">點看K線與提及紀錄 &gt;</div>
   </article>`;
 }
 function renderGooaye(){
@@ -523,10 +523,11 @@ function openGooaye(symbol){
   const c=(GOO.cards||[]).find(x=>x.symbol===symbol);
   if(!c)return;
   if(c.market==="TW"&&DATA&&(DATA.details||{})[symbol]){
-    gooDetail=symbol;
+    gooDetail=symbol;gooUsSymbol=null;
     openDetail(symbol);
     return;
   }
+  if(c.market==="US"&&(c.bars||[]).length>=2){openUsDetail(c);return;}
   $("#view").style.display="none";$("#gooaye").style.display="none";
   const el=$("#detail");el.style.display="block";
   el.innerHTML=`
@@ -541,6 +542,59 @@ function openGooaye(symbol){
      <div class="note">整理自節目內容、可能遺漏，僅供參考、非投資建議。</div>
    </div>`;
   window.scrollTo(0,0);
+}
+
+function openUsDetail(c){
+  gooUsSymbol=c.symbol;gooDetail=null;detailCode=null;
+  const bars=c.bars,last=bars[bars.length-1],prev=bars[bars.length-2]||last;
+  const {ma,hist,ks,ds}=indicators(bars);const i=bars.length-1;
+  const m5=ma(5,i),m20=ma(20,i);
+  const score=(m5>m20?1:-1)+(c.price>m20?1:-1)+(hist[i]>0?1:-1);
+  const trend=score>=3?"多方轉強":score===1?"多方":score===-1?"空方":"空方轉弱";
+  const sig=signals(bars);
+  $("#view").style.display="none";$("#gooaye").style.display="none";
+  const el=$("#detail");el.style.display="block";
+  el.innerHTML=`
+   <button class="back" onclick="render()">← 返回股癌追蹤</button>
+   <div class="panel" style="margin-top:14px">
+     <div class="row"><span class="name" style="font-size:26px">${esc(c.name)} <span class="code">${esc(c.symbol)}</span></span>
+     <span class="price ${cls(c.changePercent)}">${fmt(c.price)}</span></div>
+     <div class="row"><span class="small">美股・${esc(c.currency||"USD")}・${esc(c.asOfDate||last[0])} 收盤</span>
+     <span class="${cls(c.changePercent)}">${arrow(c.changePercent)} ${c.change>0?"+":""}${fmt(c.change)} (${c.changePercent>0?"+":""}${fmt(c.changePercent)}%)</span></div>
+     <div class="tags">${stanceTag(c.latestStance)}${c.isThisWeek?`<span class="tag">本週新提到</span>`:""}</div>
+     <div class="row" style="margin-top:14px"><b>日K線</b></div>
+     <div class="small">開${fmt(last[1])} 高${fmt(last[2])} 低${fmt(last[3])} 收${fmt(last[4])}
+      　<span style="color:var(--blue)">5MA ${fmt(m5)}</span>　<span style="color:var(--yel)">20MA ${fmt(m20)}</span></div>
+     <details class="indset" open>
+       <summary>指標設定（打勾顯示）</summary>
+       <div class="indgrid">
+         <h4>MA：移動平均線</h4>
+         ${[["ma5","MA5","#4da3ff"],["ma20","MA20","#ffc107"],["ma60","MA60 季線","#e879f9"],["bollinger","布林軌道","#22d3ee"],["resZone","壓力區","#9ea3af"],["supZone","支撐區","#9ea3af"]]
+           .map(([k,t,col])=>`<label><input type="checkbox" ${indShow[k]?"checked":""} onchange="setInd('${k}',this.checked)"><i style="background:${col}"></i>${t}</label>`).join("")}
+       </div>
+       <div class="small" style="margin-top:8px">美股無法人／融資成本與台股事件標記，設定會記在這台裝置。</div>
+     </details>
+     <div class="row" style="align-items:flex-end;gap:10px"><div class="kinfo" id="kInfo" style="flex:1"></div>
+       <span class="range" style="flex:none">${[1,3,6].map(m=>`<button class="${rangeMonths===m?"on":""}" onclick="setRange(${m})">${m}個月</button>`).join("")}</span></div>
+     <canvas id="kchart"></canvas>
+     <div class="note">壓力／支撐區依波段高低點群聚（±ATR）計算，隨顯示區間重算，僅供參考。</div>
+     <div class="row"><span>多空趨勢 <span class="tag ${score>0?"bull":"bear"}">${trend}</span></span>
+     <span class="small">MACD柱 <span class="${cls(hist[i])}">${hist[i]>0?"+":""}${fmt(hist[i])}</span>　KD K${fmt(ks[i],0)} D${fmt(ds[i],0)}</span></div>
+     <h2 style="margin-top:20px">訊號（近20日）</h2>
+     ${sig.length?sig.map(x=>`<div style="margin:8px 0"><span class="tag">${x[0]} ${x[1]}</span>
+       <span class="small">${x[2]}　${x[3]}</span></div>`).join("")
+       :`<div class="small">近20日無明顯型態訊號</div>`}
+     <div class="boxes" style="margin-top:18px">
+       <div class="box"><span class="mut">開盤</span><br>${fmt(last[1])}</div>
+       <div class="box"><span class="mut">前收</span><br>${fmt(prev[4])}</div>
+       <div class="box"><span class="mut">今日高</span><br>${fmt(last[2])}</div>
+       <div class="box"><span class="mut">今日低</span><br>${fmt(last[3])}</div>
+     </div>
+     ${mentionsHtml(c)}
+     <div class="note">整理自節目內容、可能遺漏，僅供參考、非投資建議。</div>
+   </div>`;
+  window.scrollTo(0,0);
+  curBars=bars;curDetail={market:"US",cost:{},events:[]};drawChart(bars);
 }
 fetch("gooaye.json").then(r=>r.json()).then(d=>{GOO=d;if(page==="gooaye")render();})
   .catch(e=>{if(page==="gooaye")$("#gooaye").innerHTML=`<div class="panel">股癌資料載入失敗：${esc(e.message)}</div>`;});
