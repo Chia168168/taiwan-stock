@@ -545,7 +545,7 @@ def ai_strong(rows, date):
         scored.append(slim(r, score=round(score), reasons=reasons[:4]))
         time.sleep(0.02)
     scored.sort(key=lambda r: -r["score"])
-    return {"date": date, "leftTitle": "AI追蹤強勢股 Top 10",
+    return {"date": date, "leftTitle": "AI自動追蹤強勢股 Top 10",
             "left": scored[:10], "rightTitle": None, "right": [],
             "note": "評分（滿分約 100）：今日漲幅、量比（對前20日均量）、突破/站上MA20、MA5>MA20、KD、MACD柱、突破20日高、收盤近最高；成交額1.5億以上個股，KD過熱扣分。僅供參考，非投資建議。"}
 
