@@ -88,7 +88,7 @@ const TABS=[["ai","AI自動追蹤強勢股"],["rebound","破底反彈候選"],["
 ["limit","漲停/跌停"],["contribution","指數貢獻"],["inst","法人買賣超"],["margin","融資增減"]];
 let DATA=null, tab="ai", detailCode=null, rangeMonths=3;
 let curBars=null, curDetail=null;
-const IND_DEFAULT={ma5:1,ma20:1,ma60:1,marginCost:1,bollinger:1,evRevenue:1,evQuarter:1,evExdiv:1,evConf:1,evDisposition:1};
+const IND_DEFAULT={ma5:1,ma20:1,ma60:1,marginCost:1,bollinger:1,resZone:1,supZone:1,evRevenue:1,evQuarter:1,evExdiv:1,evConf:1,evDisposition:1};
 let indShow={...IND_DEFAULT};
 try{Object.assign(indShow,JSON.parse(localStorage.getItem("indSettingsV3")||"{}"));}catch(e){}
 function setInd(k,on){indShow[k]=on?1:0;try{localStorage.setItem("indSettingsV3",JSON.stringify(indShow));}catch(e){}if(curBars)drawChart(curBars);}
@@ -279,7 +279,8 @@ function drawChartBase(barsAll,hover){
   for(let g=0;g<=4;g++){const v=lo+(hi-lo)*g/4,y=Y(v);
     ctx.strokeStyle="#2c2e38";ctx.beginPath();ctx.moveTo(padL,y);ctx.lineTo(W-padR,y);ctx.stroke();
     ctx.fillStyle="#9ea3af";ctx.fillText(fmt(v),W-padR+14,y+8);}
-  [[res,"壓力區"],[sup,"支撐區"]].forEach(([z,lab],zi)=>{
+  [[res,"壓力區","resZone"],[sup,"支撐區","supZone"]].forEach(([z,lab,zk],zi)=>{
+    if(!indShow[zk])return;
     ctx.fillStyle="rgba(150,155,168,.28)";
     ctx.fillRect(padL,Y(z[1]),W-padL-padR,Y(z[0])-Y(z[1]));
     const t=`${lab} ${fmt(z[0])}–${fmt(z[1])}`;
@@ -426,10 +427,10 @@ function openDetail(code){
        <summary>指標設定（打勾顯示；主力／外資／投信成本顯示於圖上方資訊列）</summary>
        <div class="indgrid">
          <h4>MA：移動平均線</h4>
-         ${[["ma5","MA5","#4da3ff"],["ma20","MA20","#ffc107"],["ma60","MA60 季線","#e879f9"]]
+         ${[["ma5","MA5","#4da3ff"],["ma20","MA20","#ffc107"],["ma60","MA60 季線","#e879f9"],["bollinger","布林軌道","#22d3ee"],["resZone","壓力區","#9ea3af"],["supZone","支撐區","#9ea3af"]]
            .map(([k,t,c])=>`<label><input type="checkbox" ${indShow[k]?"checked":""} onchange="setInd('${k}',this.checked)"><i style="background:${c}"></i>${t}</label>`).join("")}
          <h4>其他指標</h4>
-         ${[["marginCost","融資成本","#f472b6"],["bollinger","布林軌道","#22d3ee"]]
+         ${[["marginCost","融資成本","#f472b6"]]
            .map(([k,t,c])=>`<label><input type="checkbox" ${indShow[k]?"checked":""} onchange="setInd('${k}',this.checked)"><i style="background:${c}"></i>${t}</label>`).join("")}
          <h4>事件標記（標在K線圖上方，不擋K線）</h4>
          ${[["evRevenue","月營收公告","#f59e0b"],["evQuarter","季財報公告","#fb923c"],["evExdiv","除權息","#f87171"],["evConf","法說會","#4ade80"],["evDisposition","處置區間","#facc15"]]
