@@ -88,7 +88,7 @@ const TABS=[["ai","AI自動追蹤強勢股"],["rebound","破底反彈候選"],["
 ["limit","漲停/跌停"],["contribution","指數貢獻"],["inst","法人買賣超"],["margin","融資增減"]];
 let DATA=null, tab="ai", detailCode=null, rangeMonths=3;
 let curBars=null, curDetail=null;
-const IND_DEFAULT={ma5:1,ma20:1,ma60:1,mainCost:0,foreignCost:0,trustCost:0,marginCost:1,bollinger:1,evRevenue:1,evQuarter:1,evExdiv:1,evConf:1,evDisposition:1};
+const IND_DEFAULT={ma5:1,ma20:1,ma60:1,marginCost:1,bollinger:1,evRevenue:1,evQuarter:1,evExdiv:1,evConf:1,evDisposition:1};
 let indShow={...IND_DEFAULT};
 try{Object.assign(indShow,JSON.parse(localStorage.getItem("indSettingsV3")||"{}"));}catch(e){}
 function setInd(k,on){indShow[k]=on?1:0;try{localStorage.setItem("indSettingsV3",JSON.stringify(indShow));}catch(e){}if(curBars)drawChart(curBars);}
@@ -269,7 +269,7 @@ function drawChartBase(barsAll,hover){
   const cost=(curDetail&&curDetail.cost)||{};
   const extraVals=[];
   if(indShow.bollinger)bars.forEach((b,i)=>{const bb=boll[base+i];if(bb)extraVals.push(bb[0],bb[2]);});
-  [["mainCost","main"],["foreignCost","foreign"],["trustCost","trust"],["marginCost","margin"]]
+  [["marginCost","margin"]]
     .forEach(([k,ck])=>{if(indShow[k]&&cost[ck])cost[ck].slice(base).forEach(v=>{if(v)extraVals.push(v);});});
   extraVals.forEach(v=>{if(v>hi&&v<hi*1.25)hi=v;if(v<lo&&v>lo*0.75)lo=v;});
   const pad=(hi-lo)*0.07;hi+=pad*1.6;lo-=pad;
@@ -307,8 +307,7 @@ function drawChartBase(barsAll,hover){
     plot(bars.map((b,i)=>boll[base+i]?boll[base+i][j]:null),"#22d3ee",2,j===1?[2,6]:[7,6]));
   [[5,"ma5","#4da3ff"],[20,"ma20","#ffc107"],[60,"ma60","#e879f9"]].forEach(([n2,k,c])=>{
     if(indShow[k])plot(bars.map((b,i)=>ma(n2,base+i)),c,3);});
-  [["mainCost","main","#f87171"],["foreignCost","foreign","#a78bfa"],
-   ["trustCost","trust","#34d399"],["marginCost","margin","#f472b6"]].forEach(([k,ck,c])=>{
+  [["marginCost","margin","#f472b6"]].forEach(([k,ck,c])=>{
     if(indShow[k]&&cost[ck])plot(cost[ck].slice(base,base+bars.length),c,2,[10,5]);});
   // event marker strip ABOVE price area (never overlays candles)
   const evs=((curDetail&&curDetail.events)||[]).filter(ev=>{
@@ -372,9 +371,9 @@ function drawChartBase(barsAll,hover){
       +(indShow.ma5?`<span style="color:#4da3ff">MA5 ${m5?fmt(m5):"—"}</span>`:"")
       +(indShow.ma20?`<span style="color:#ffc107">MA20 ${m20?fmt(m20):"—"}</span>`:"")
       +(indShow.ma60?`<span style="color:#e879f9">MA60 ${ma(60,base+hover)?fmt(ma(60,base+hover)):"—"}</span>`:"")
-      +(indShow.mainCost&&cv2("main")?`<span style="color:#f87171">主力成本 ${fmt(cv2("main"))}</span>`:"")
-      +(indShow.foreignCost&&cv2("foreign")?`<span style="color:#a78bfa">外資成本 ${fmt(cv2("foreign"))}</span>`:"")
-      +(indShow.trustCost&&cv2("trust")?`<span style="color:#34d399">投信成本 ${fmt(cv2("trust"))}</span>`:"")
+      +(cv2("main")?`<span style="color:#f87171">主力成本 ${fmt(cv2("main"))}</span>`:"")
+      +(cv2("foreign")?`<span style="color:#a78bfa">外資成本 ${fmt(cv2("foreign"))}</span>`:"")
+      +(cv2("trust")?`<span style="color:#34d399">投信成本 ${fmt(cv2("trust"))}</span>`:"")
       +(indShow.marginCost&&cv2("margin")?`<span style="color:#f472b6">融資成本 ${fmt(cv2("margin"))}</span>`:"")
       +dayEv.map(ev=>`<span class="tag" style="border-color:${EV_META[ev.type][2]};color:${EV_META[ev.type][2]}">${esc(ev.label)}</span>`).join("");
     }
@@ -424,13 +423,13 @@ function openDetail(code){
      <div class="small">開${fmt(d.open)} 高${fmt(d.high)} 低${fmt(d.low)} 收${fmt(d.price)}
       　<span style="color:var(--blue)">5MA ${fmt(m5)}</span>　<span style="color:var(--yel)">20MA ${fmt(m20)}</span></div>
      <details class="indset" open>
-       <summary>指標設定（打勾顯示；主力／外資／投信成本預設關閉）</summary>
+       <summary>指標設定（打勾顯示；主力／外資／投信成本顯示於圖上方資訊列）</summary>
        <div class="indgrid">
          <h4>MA：移動平均線</h4>
          ${[["ma5","MA5","#4da3ff"],["ma20","MA20","#ffc107"],["ma60","MA60 季線","#e879f9"]]
            .map(([k,t,c])=>`<label><input type="checkbox" ${indShow[k]?"checked":""} onchange="setInd('${k}',this.checked)"><i style="background:${c}"></i>${t}</label>`).join("")}
          <h4>其他指標</h4>
-         ${[["mainCost","主力成本","#f87171"],["foreignCost","外資成本","#a78bfa"],["trustCost","投信成本","#34d399"],["marginCost","融資成本","#f472b6"],["bollinger","布林軌道","#22d3ee"]]
+         ${[["marginCost","融資成本","#f472b6"],["bollinger","布林軌道","#22d3ee"]]
            .map(([k,t,c])=>`<label><input type="checkbox" ${indShow[k]?"checked":""} onchange="setInd('${k}',this.checked)"><i style="background:${c}"></i>${t}</label>`).join("")}
          <h4>事件標記（標在K線圖上方，不擋K線）</h4>
          ${[["evRevenue","月營收公告","#f59e0b"],["evQuarter","季財報公告","#fb923c"],["evExdiv","除權息","#f87171"],["evConf","法說會","#4ade80"],["evDisposition","處置區間","#facc15"]]
