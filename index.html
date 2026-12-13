@@ -41,6 +41,7 @@ canvas{width:100%;height:auto;display:block}
 .news a{color:var(--txt);text-decoration:none}.news a:hover{text-decoration:underline}
 .news li{margin:10px 0;line-height:1.5}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}.chip{background:#2a2438;border:1px solid #4a3f6b;color:#d6c6ff;border-radius:999px;padding:3px 10px;font-size:13px;line-height:1.4}.score{display:inline-block;background:#3b2d5c;color:#e6dcff;border-radius:8px;padding:4px 10px;font-weight:700}
+.limit-up{background:#e03131;color:#fff;font-weight:700;border-radius:4px;padding:2px 8px;display:inline-block}.limit-dn{background:#0ca678;color:#fff;font-weight:700;border-radius:4px;padding:2px 8px;display:inline-block}
 footer{color:var(--mut);font-size:13px;padding:20px;line-height:1.7}
 @media(max-width:760px){.pair{grid-template-columns:1fr}.grid{grid-template-columns:1fr}h1{font-size:25px}.price{font-size:30px}}
 </style>
@@ -48,7 +49,7 @@ footer{color:var(--mut);font-size:13px;padding:20px;line-height:1.7}
 <body>
 <header>
   <h1>台股追蹤</h1>
-  <div class="views"><span id="busuanzi_container_site_pv" style="display:none">瀏覽次數 <b id="busuanzi_value_site_pv"></b></span><br><span id="busuanzi_container_site_uv" style="display:none">訪客數 <b id="busuanzi_value_site_uv"></b></span></div>
+  <div class="views"><span id="busuanzi_container_site_pv" style="display:none">瀏覽次數 <b id="busuanzi_value_site_pv"></b></span></div>
   <div class="sub" id="genAt">載入中…</div>
   <div class="sub">平日盤後分批自動更新：14:10 成交量/成交額、漲停/跌停、指數貢獻、AI自動追蹤強勢股、破底反彈、高檔回檔　・　15:30 三大法人買賣超　・　21:30 融資增減</div>
 </header>
@@ -152,13 +153,13 @@ function watchCard(w){
     <div class="small" style="text-align:right">點看詳情 &gt;</div>
   </article>`;
 }
-function rankTable(title,rows,total,extra){
+function rankTable(title,rows,total,extra,side){
   if(!rows||!rows.length)return `<div class="panel"><h2>${esc(title)}</h2><div class="small">暫無資料</div></div>`;
   const body=rows.map((r,i)=>`<tr class="click" onclick="openDetail('${r.code}')">
     <td>${i+1}. <b>${esc(r.name)}</b> <span class="mut">${esc(r.code)} ${esc(r.market||"")}</span>
     ${r.tag?`<span class="tag">${esc(r.tag)}</span>`:""}
     ${r.reasons&&r.reasons.length?`<div class="chips">${r.reasons.map(x=>`<span class="chip">${esc(x)}</span>`).join("")}</div><div class="small" style="margin-top:6px">成交量 ${fmt(r.volumeLots,0)}張・成交額 ${fmt(r.amountYi,1)}億</div>`:""}</td>
-    <td>${fmt(r.close)}</td>
+    <td>${side?`<span class="${side}">${fmt(r.close)}</span>`:fmt(r.close)}</td>
     <td class="${cls(r.changePct)}">${r.changePct>0?"+":""}${fmt(r.changePct)}%</td>
     <td>${extra(r)}</td></tr>`).join("");
   return `<div class="panel"><h2>${esc(title)}${total!=null?` <span class="mut" style="font-size:14px">共 ${total} 檔</span>`:""}</h2>
@@ -188,8 +189,8 @@ function render(){
   const sec=(DATA.sections||{})[tab];
   if(!sec){$("#view").innerHTML=`<div class="panel">此區塊尚無資料，下次盤後更新後顯示。</div>`;return;}
   const [exL,exR]=EXTRAS[tab]||[()=>"" ,()=>""];
-  const left=rankTable(sec.leftTitle,sec.left,sec.leftTotal,exL);
-  const right=sec.rightTitle?rankTable(sec.rightTitle,sec.right,sec.rightTotal,exR):"";
+  const left=rankTable(sec.leftTitle,sec.left,sec.leftTotal,exL,tab==="limit"?"limit-up":null);
+  const right=sec.rightTitle?rankTable(sec.rightTitle,sec.right,sec.rightTotal,exR,tab==="limit"?"limit-dn":null):"";
   $("#view").innerHTML=`
     <div class="note">資料日期：${esc(sec.date||"—")}</div>
     <div class="${right?"pair":""}">${left}${right}</div>
@@ -216,7 +217,7 @@ function zones(bars,price){
   return [band(pivH.filter(v=>v>price),Math.max(...bars.map(b=>b[2]))),
           band(pivL.filter(v=>v<price),Math.min(...bars.map(b=>b[3])))];
 }
-function drawChart(barsAll){
+function drawChartBase(barsAll,hover){
   const n=rangeMonths===1?22:rangeMonths===3?63:126;
   const bars=barsAll.slice(-n),base=barsAll.length-bars.length;
   const {ma,hist}=indicators(barsAll);
@@ -281,6 +282,49 @@ function drawChart(barsAll){
     ctx.fillRect(X(i)-bw/2,v>=0?mhY+mhH/2-h:mhY+mhH/2,bw,Math.max(h,2));
   });
   ctx.fillStyle="#9ea3af";ctx.fillText("MACD柱",padL,mhY+18);
+  if(hover!=null&&bars[hover]){
+    const b=bars[hover],x=X(hover),y=Y(b[4]);
+    ctx.strokeStyle="rgba(230,234,242,.75)";ctx.lineWidth=2;ctx.setLineDash([8,7]);
+    ctx.beginPath();ctx.moveTo(x,padT-14);ctx.lineTo(x,volY+volH);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(padL,y);ctx.lineTo(W-padR,y);ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle="#f0f2f5";ctx.beginPath();ctx.arc(x,y,7,0,7);ctx.fill();
+    const prev=hover>0?bars[hover-1][4]:(barsAll[base-1]?barsAll[base-1][4]:b[1]);
+    const chg=prev?(b[4]-prev)/prev*100:0;
+    const m5=ma(5,base+hover),m20=ma(20,base+hover);
+    const lines=[b[0].replace(/-/g,"/"),
+      `開 ${fmt(b[1])}　高 ${fmt(b[2])}`,
+      `低 ${fmt(b[3])}　收 ${fmt(b[4])}`,
+      `漲跌 ${chg>0?"+":""}${fmt(chg)}%　量 ${fmt(b[5],0)}張`,
+      `MA5 ${m5?fmt(m5):"—"}　MA20 ${m20?fmt(m20):"—"}`];
+    ctx.font="26px sans-serif";
+    const bw2=Math.max(...lines.map(t=>ctx.measureText(t).width))+36,bh2=lines.length*38+24;
+    ctx.fillStyle="rgba(16,17,22,.92)";ctx.strokeStyle="#4a4e5e";ctx.lineWidth=2;
+    ctx.beginPath();ctx.roundRect(padL+8,padT-34,bw2,bh2,14);ctx.fill();ctx.stroke();
+    lines.forEach((t,i)=>{
+      ctx.fillStyle=i===0?"#ffffff":i===3?(chg>=0?"#ff6b6d":"#2ee6a8"):"#d7dae2";
+      if(i===0)ctx.font="bold 27px sans-serif";else ctx.font="26px sans-serif";
+      ctx.fillText(t,padL+26,padT+2+i*38);
+    });
+  }
+}
+function drawChart(barsAll){
+  drawChartBase(barsAll,null);
+  const cv=$("#kchart");
+  const pick=e=>{
+    const r=cv.getBoundingClientRect();
+    const cx=(e.touches?e.touches[0].clientX:e.clientX)-r.left;
+    const n=rangeMonths===1?22:rangeMonths===3?63:126;
+    const bars=barsAll.slice(-n);
+    const padL=10,padR=75;
+    const frac=(cx-padL)/(r.width-padL-padR);
+    const idx=Math.max(0,Math.min(bars.length-1,Math.floor(frac*bars.length)));
+    drawChartBase(barsAll,idx);
+  };
+  cv.onmousemove=pick;
+  cv.ontouchstart=e=>{pick(e);};
+  cv.ontouchmove=e=>{e.preventDefault();pick(e);};
+  cv.onmouseleave=()=>drawChartBase(barsAll,null);
 }
 function openDetail(code){
   detailCode=code;
