@@ -125,6 +125,12 @@ def twse_daily(date):
             diff = num(r[idx["漲跌價差"]]) if "漲跌價差" in idx else None
             if diff is not None and "-" in sign:
                 diff = -abs(diff)
+            if "X" in sign:
+                # Ex-dividend/rights day: MI_INDEX reports 0.00 change
+                # with an X marker. Treat as unknown so prevClose is
+                # not faked as today's close; bar-based change (vs
+                # prior close) is used downstream instead.
+                diff = None
             rows.append({
                 "code": code,
                 "name": str(r[idx["證券名稱"]]).strip().rstrip("*"),
@@ -454,6 +460,74 @@ def yahoo_chart(symbol, range_="6mo", interval="1d"):
     out = {"bars": bars, "meta": meta}
     _CHART_CACHE[key] = out
     return out
+
+
+def official_month_bars(code, market, yyyymm):
+    """Official daily bars for one stock/month from TWSE or TPEx.
+
+    Used to backfill trading days Yahoo occasionally drops (e.g. its
+    2026-12-15 bars for 0050/0056/00981A were missing, which made
+    prevClose fall back two sessions and flipped the change sign).
+    Returns [[iso, open, high, low, close, volume_shares], ...].
+    """
+    out = []
+    try:
+        if market == "上櫃":
+            roc = f"{int(yyyymm[:4]) - 1911}/{yyyymm[4:6]}"
+            url = ("https://www.tpex.org.tw/web/stock/aftertrading/"
+                   "daily_trading_info/st43_result.php?l=zh-tw&d="
+                   + roc + "&stkno=" + code)
+            d = fetch_json(url)
+            for r in d.get("aaData") or []:
+                iso = roc_to_iso(str(r[0]).replace("/", ""))
+                o, h, l, c = (num(r[3]), num(r[4]), num(r[5]), num(r[6]))
+                if iso and None not in (o, h, l, c):
+                    out.append([iso, o, h, l, c, int(num(r[1]) or 0)])
+        else:
+            url = ("https://www.twse.com.tw/exchangeReport/STOCK_DAY"
+                   "?response=json&date=" + yyyymm + "01&stockNo=" + code)
+            d = fetch_json(url)
+            for r in d.get("data") or []:
+                iso = roc_to_iso(str(r[0]).replace("/", ""))
+                o, h, l, c = (num(r[3]), num(r[4]), num(r[5]), num(r[6]))
+                if iso and None not in (o, h, l, c):
+                    out.append([iso, o, h, l, c, int(num(r[1]) or 0)])
+    except Exception as e:
+        print(f"official bars {code} {yyyymm} failed:", e, file=sys.stderr)
+    return out
+
+
+def repair_bars(code, market, bars):
+    """Insert recent official bars for trading days Yahoo dropped.
+
+    Only calls the exchange when the last two bars are more than
+    4 calendar days apart (a normal weekend is 3), so healthy
+    series cost no extra requests.
+    """
+    if len(bars) < 2:
+        return bars
+    try:
+        last_day = datetime.strptime(bars[-1][0], "%Y-%m-%d")
+        prev_day = datetime.strptime(bars[-2][0], "%Y-%m-%d")
+        if (last_day - prev_day).days <= 4:
+            return bars
+        have = {b[0] for b in bars}
+        months = {bars[-1][0][:7].replace("-", ""),
+                  (last_day - timedelta(days=32)).strftime("%Y%m")}
+        added = []
+        for ym in months:
+            for b in official_month_bars(code, market, ym):
+                day = datetime.strptime(b[0], "%Y-%m-%d")
+                if (b[0] not in have and day <= last_day
+                        and (last_day - day).days <= 45):
+                    added.append(b)
+        if added:
+            print(f"repaired {code}: +{len(added)} official bars",
+                  file=sys.stderr)
+            bars = sorted(bars + added, key=lambda b: b[0])
+    except Exception as e:
+        print(f"repair_bars {code} failed:", e, file=sys.stderr)
+    return bars
 
 
 def prefetch_charts(symbols, range_="3mo"):
@@ -1215,7 +1289,9 @@ def main():
                       if w.get("symbol") == symbol), None)
         try:
             chart = yahoo_chart(symbol, "6mo", "1d")
-            bars = chart["bars"]
+            bars = repair_bars(
+                code, "上櫃" if symbol.endswith(".TWO") else "上市",
+                chart["bars"])
             last, prev = bars[-1], bars[-2]
             entry = {
                 "symbol": symbol, "name": name, "code": code, "kind": kind,
@@ -1231,6 +1307,18 @@ def main():
                 "foreignLots": (inst_by_code.get(code) or {}).get("foreignLots"),
                 "trustLots": (inst_by_code.get(code) or {}).get("trustLots"),
             }
+            # Official TWSE/TPEx row for the same day wins over Yahoo
+            # bars: prevClose there is the official reference price,
+            # immune to a dropped Yahoo bar.
+            orow = by_code.get(code) or {}
+            if orow.get("prevClose") and date == last[0]:
+                entry["price"] = orow["close"]
+                entry["open"] = orow["open"]
+                entry["high"] = orow["high"]
+                entry["low"] = orow["low"]
+                entry["prevClose"] = round(orow["prevClose"], 2)
+                entry["change"] = round(orow["change"], 2)
+                entry["changePct"] = round(orow["changePct"], 2)
         except Exception as e:
             print(f"watchlist {symbol} failed:", e, file=sys.stderr)
         return entry
@@ -1297,7 +1385,7 @@ def main():
         sym = code + (".TWO" if market == "上櫃" else ".TW")
         try:
             chart = yahoo_chart(sym, "6mo", "1d")
-            bars = chart["bars"]
+            bars = repair_bars(code, market, chart["bars"])
             last, prev = bars[-1], bars[-2]
             _out = {
                 "code": code, "name": name, "market": market,
@@ -1308,6 +1396,15 @@ def main():
                 "date": last[0], "bars": bars,
                 "news": yahoo_news(code, name) or old_d.get("news", []),
             }
+            orow = by_code.get(code) or {}
+            if orow.get("prevClose") and date == last[0]:
+                _out["price"] = orow["close"]
+                _out["open"] = orow["open"]
+                _out["high"] = orow["high"]
+                _out["low"] = orow["low"]
+                _out["prevClose"] = round(orow["prevClose"], 2)
+                _out["change"] = round(orow["change"], 2)
+                _out["changePct"] = round(orow["changePct"], 2)
         except Exception as e:
             print(f"detail {code} failed:", e, file=sys.stderr)
             if old_d:
